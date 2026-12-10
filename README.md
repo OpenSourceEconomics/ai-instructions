@@ -80,6 +80,7 @@ ai-instructions/
 │   ├── pytask.md
 │   ├── plotting.md
 │   ├── dags.md
+│   ├── pixi-cuda.md
 │   └── beartype.md
 ├── profiles/              # Pre-composed module sets per tier
 │   ├── tier-a.md

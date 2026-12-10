@@ -45,4 +45,4 @@ Then list each violation with:
 - Which standard it violates, quoted from the file it came from
 - Suggested fix (brief)
 
-Sort by severity: Critical Rules first, then Code Quality, then library-specific.
+Sort by severity: Core Rules first, then Code Quality, then library-specific.
