@@ -423,7 +423,7 @@ repos:
     hooks:
       - id: check-github-workflows
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
+    rev: v0.17.7
     hooks:
       - id: ruff-check
         args:
@@ -438,14 +438,14 @@ repos:
           - pyi
           - python
   - repo: https://github.com/astral-sh/ty-pre-commit
-    rev: v1.1.0
+    rev: v1.4.0
     hooks:
       - id: ty
         # Run ty directly so import resolution uses `[tool.ty] environment.python`.
         # Keep this dependency pin aligned with the hook revision above.
         entry: ty check
         additional_dependencies:
-          - ty==1.1.0
+          - ty==1.4.0
   - repo: https://github.com/kynan/nbstripout
     rev: 0.9.2
     hooks:
@@ -629,7 +629,7 @@ repos:
       - id: end-of-file-fixer
       - id: trailing-whitespace
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
+    rev: v0.17.7
     hooks:
       - id: ruff-check
         args:
@@ -772,7 +772,7 @@ jobs:
           submodules: true
       - uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.14'
+          python-version: '3.15'
       - name: Verify bibliography
         env:
           # CrossRef's polite pool: identified callers get better rate limits.
