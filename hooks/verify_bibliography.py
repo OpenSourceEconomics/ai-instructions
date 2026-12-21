@@ -110,15 +110,25 @@ class Report:
         self.warnings.append(f"{entry.path}:{entry.line}: [{entry.key}] {message}")
 
 
-def parse_bibtex(text: str, path: Path) -> list[Entry]:
-    """Parse `text` into entries, tracking brace depth so nested values survive."""
+def parse_bibtex(text: str, path: Path, report: Report) -> list[Entry]:
+    """Parse `text` into entries, tracking brace depth so nested values survive.
+
+    An entry that is never closed, and content without any entry, is an error in
+    `report`: skipping it would pass a file that was not checked.
+    """
     entries: list[Entry] = []
-    for match in re.finditer(r"@(\w+)\s*\{", text):
+    matches = list(re.finditer(r"@(\w+)\s*\{", text))
+    if text.strip() and not matches:
+        report.errors.append(f"{path}: has content but no BibTeX entry")
+    for match in matches:
         entry_type = match.group(1).lower()
         if entry_type in SKIPPED_TYPES:
             continue
+        line = text.count("\n", 0, match.start()) + 1
         body = _read_balanced(text, match.end() - 1)
         if body is None:
+            key = text[match.end() :].partition(",")[0].strip()
+            report.errors.append(f"{path}:{line}: [{key}] entry is never closed")
             continue
         key, _, rest = body.partition(",")
         entries.append(
@@ -127,7 +137,7 @@ def parse_bibtex(text: str, path: Path) -> list[Entry]:
                 entry_type=entry_type,
                 fields=_parse_fields(rest),
                 path=path,
-                line=text.count("\n", 0, match.start()) + 1,
+                line=line,
             )
         )
     return entries
@@ -396,7 +406,7 @@ def main(argv: list[str] | None = None) -> int:
     entries: list[Entry] = []
     for path in options.files:
         try:
-            entries.extend(parse_bibtex(path.read_text(encoding="utf-8"), path))
+            entries.extend(parse_bibtex(path.read_text(encoding="utf-8"), path, report))
         except (OSError, UnicodeDecodeError) as error:
             report.errors.append(f"{path}: could not read: {error}")
 

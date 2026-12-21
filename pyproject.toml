@@ -12,6 +12,17 @@ classifiers = [
   "Programming Language :: Python :: 3.14",
 ]
 
+[tool.pixi.workspace]
+channels = [ "conda-forge" ]
+platforms = [ "linux-64", "linux-aarch64", "osx-arm64", "win-64" ]
+[tool.pixi.dependencies]
+prek = ">=0.5.9"
+pytest = ">=8"
+python = "3.14.*"
+vulture = "==2.16"
+[tool.pixi.tasks]
+tests = "pytest -v tests"
+
 [tool.ruff]
 target-version = "py313"
 fix = true
@@ -37,6 +48,10 @@ per-file-ignores."boilerplate/.claude/*" = [
 per-file-ignores."hooks/*" = [
   "CPY001", # Copyright notice
   "T201",   # Print (pre-commit hooks report findings on stdout)
+]
+per-file-ignores."tests/*" = [
+  "CPY001", # Copyright notice
+  "INP001", # Test directory without `__init__.py`
 ]
 pydocstyle.convention = "google"
 

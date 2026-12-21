@@ -106,6 +106,7 @@ ai-instructions/
 │   ├── dead_code.py
 │   ├── fix_notebook_cell_source.py
 │   └── verify_bibliography.py
+├── tests/                 # Tests of the hook scripts (`pixi run tests`)
 └── boilerplate/           # Dev environment config templates
     └── README.md
 ```

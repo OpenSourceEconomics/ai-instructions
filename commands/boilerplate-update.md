@@ -193,13 +193,9 @@ context. Do not reuse answers from previous runs. Each invocation is independent
      references: `uses: <action>@<version>` tags (e.g., `actions/checkout`,
      `prefix-dev/setup-pixi`, `codecov/codecov-action`, `actions/setup-python`,
      `pypa/gh-action-pypi-publish`) and pinned tool versions (e.g., `pixi-version:`).
-     Resolve the latest version from the releases API, not from this repo's templates:
-
-     ```bash
-     gh api repos/prefix-dev/pixi/releases --jq '.[0].tag_name'
-     gh api repos/prefix-dev/setup-pixi/releases --jq '.[0].tag_name'
-     gh api repos/actions/checkout/releases --jq '.[0].tag_name'
-     ```
+     Resolve the latest versions as `.ai-instructions/boilerplate/README.md` describes
+     under "To find the latest versions for GitHub Actions" (highest version, not newest
+     release).
 
      **Never take a CI version from `boilerplate/README.md`.** Its workflow blocks are
      illustrative and are refreshed by different commits than the pre-commit hook versions,

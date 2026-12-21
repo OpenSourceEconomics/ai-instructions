@@ -551,7 +551,7 @@ repos:
       # PR and issue numbers pass, since a reader can look them up. Prose that
       # rehearses history without a label stays a review responsibility.
       - id: no-internal-references
-        name: no references a reader cannot reach from the checkout
+        name: no review labels in comments, docstrings or names
         language: pygrep
         entry: '(?i:\b(?:round|wave)-[0-9]+\b)|(?i:\b(?:audit|review|finding|witness|defect|bug|fix|guard)\s+)(?:finding\s+)?[EF][0-9]{1,2}\b|\b[EF][0-9]{1,2}(?i:\s+(?:fix|guard|bug|defect|witness|signature|regression|finding|audit)\b)|(?:^|\s)\((?:the\s+)?(?!(?:F8|F16|F32|F64)\b)[EF][0-9]{1,2}[''’]?(?:\s*[,/]\s*[EF][0-9]{1,2}[''’]?)*(?:[,)\s])|(?i:\b(?:pre|post)-fix\b)'
         types:
