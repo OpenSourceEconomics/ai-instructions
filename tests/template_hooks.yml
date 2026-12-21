@@ -1,0 +1,39 @@
+---
+# Lines that the template's regex hooks must refuse or accept. They stand here and not
+# in the test module, which this repository's own hooks check.
+no-hardcoded-user-paths:
+  refused:
+    - PATH = "/home/eva/data.csv"
+    - PATH = "/Users/eva/data.csv"
+    - PATH = "C:\Users\eva\data.csv"
+  accepted:
+    - PATH = Path.home() / "data.csv"
+    - PATH = "/homework/data.csv"
+    - URL = "https://example.org/Users"
+no-section-separator-comments:
+  refused:
+    - '# ----------------'
+    - '    # ================'
+    - '################'
+  accepted:
+    - '# ---- 8< ---- everything below is generated'
+    - '# --- Estimation ---'
+    - 'x = 1  # ----------------'
+    - '# -----'
+no-internal-references:
+  refused:
+    - '# See round-3 for the reason.'
+    - '# Guard against finding F7.'
+    - '# The E4 regression.'
+    - '# Keeps the order (F1, F2).'
+    - '# Keeps the order (the F1’, E2).'
+    - '# The pre-fix value.'
+    - '"""Check the post-fix value."""'
+  accepted:
+    - '# See #409 for the reason.'
+    - '# See pylcm #409.'
+    - '# Arrays are stored as (F32) or (F64).'
+    - '# The F1 score of the classifier.'
+    - '# Sheet E4 holds the totals.'
+    - '# A prefix and a suffix.'
+    - '# A round of 3 bids.'

@@ -13,6 +13,9 @@ cd your-project
 git submodule add https://github.com/OpenSourceEconomics/ai-instructions.git .ai-instructions
 ```
 
+A project's `.pre-commit-config.yaml` can then run the scripts in `hooks/` as
+`.ai-instructions/hooks/<script>.py`, without a copy of its own.
+
 ### 2. Create your `AGENTS.md`
 
 All agent instructions live in `AGENTS.md`. Put `@`-includes at the top (resolved by
@@ -72,48 +75,6 @@ The math module (`modules/math.md`) is included by default in tiers A and B — 
 whenever a project implements equations, estimators, or numerical algorithms, not just
 JAX/optimagic-based ones. JAX, optimagic, and dags cross-cut tiers — add them
 individually alongside your profile.
-
-## Structure
-
-```
-ai-instructions/
-├── AGENTS.md              # Universal core (type hints, immutability, pixi, code quality)
-├── modules/               # Topic-specific standards
-│   ├── pandas.md
-│   ├── math.md
-│   ├── jax.md
-│   ├── optimagic.md
-│   ├── project-structure.md
-│   ├── pytask.md
-│   ├── plotting.md
-│   ├── dags.md
-│   ├── pixi-cuda.md
-│   └── beartype.md
-├── profiles/              # Pre-composed module sets per tier
-│   ├── tier-a.md
-│   ├── tier-b-research.md
-│   ├── tier-b-course.md
-│   └── tier-c.md
-├── commands/              # Claude Code slash commands
-│   ├── boilerplate-update.md
-│   ├── verify-standards.md
-│   ├── new-task.md
-│   ├── implement-math.md
-│   ├── repair-math-root-cause.md
-│   └── close-pro-audit.md
-├── hooks/                 # Scripts invoked by downstream pre-commit configs and CI
-│   ├── check_pre_push_installed.py
-│   ├── dead_code.py
-│   ├── fix_notebook_cell_source.py
-│   └── verify_bibliography.py
-├── tests/                 # Tests of the hook scripts (`pixi run tests`)
-└── boilerplate/           # Dev environment config templates
-    └── README.md
-```
-
-Because `.ai-instructions/` is a submodule in every downstream project, hooks in
-`hooks/` can be referenced directly from a project's `.pre-commit-config.yaml` as
-`.ai-instructions/hooks/<script>.py` — no per-project copy to drift.
 
 ## Slash Commands
 

@@ -44,6 +44,27 @@ def test_main_refuses_a_hook_that_prek_does_not_manage(hook: Path):
     assert check_pre_push_installed.main() == 1
 
 
+def test_main_looks_where_git_is_told_to_find_hooks(hook: Path, tmp_path: Path):
+    subprocess.run(["git", "config", "core.hooksPath", "shared"], check=True)  # noqa: S607
+    (tmp_path / "shared").mkdir()
+    _install(tmp_path / "shared" / hook.name, content=MANAGED, mode=0o755)
+    assert check_pre_push_installed.main() == 0
+
+
+def test_main_needs_no_hook_outside_a_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    (tmp_path / ".pre-commit-config.yaml").write_text(WITH_PRE_PUSH)
+    monkeypatch.chdir(tmp_path)
+    assert check_pre_push_installed.main() == 0
+
+
+def test_main_needs_no_hook_without_git(hook: Path, monkeypatch: pytest.MonkeyPatch):
+    assert not hook.exists()
+    monkeypatch.setenv("PATH", "")
+    assert check_pre_push_installed.main() == 0
+
+
 def test_main_needs_no_hook_without_pre_push_stages(hook: Path):
     Path(".pre-commit-config.yaml").write_text("repos: []\n")
     assert not hook.exists()

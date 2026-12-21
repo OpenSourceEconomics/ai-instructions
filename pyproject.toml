@@ -18,10 +18,12 @@ platforms = [ "linux-64", "linux-aarch64", "osx-arm64", "win-64" ]
 [tool.pixi.dependencies]
 prek = ">=0.5.9"
 pytest = ">=8"
+pytest-cov = ">=7"
 python = "3.14.*"
+pyyaml = ">=6"
 vulture = "==2.16"
 [tool.pixi.tasks]
-tests = "pytest -v tests"
+tests = "pytest -v --cov --cov-report=term-missing tests"
 
 [tool.ruff]
 target-version = "py313"
@@ -64,3 +66,11 @@ column_width = 88
 max_supported_python = "3.14"
 table_format = "long"
 collapse_tables = [ "tool.hatch" ]
+
+[tool.coverage]
+[tool.coverage.run]
+source = [ "hooks" ]
+branch = true
+[tool.coverage.report]
+fail_under = 100
+exclude_also = [ 'if __name__ == "__main__":' ]
