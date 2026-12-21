@@ -102,9 +102,12 @@ ai-instructions/
 │   ├── repair-math-root-cause.md
 │   └── close-pro-audit.md
 ├── hooks/                 # Scripts invoked by downstream pre-commit configs and CI
+│   ├── _annotations.py    # Shared by the two annotation hooks
 │   ├── check_pre_push_installed.py
 │   ├── dead_code.py
 │   ├── fix_notebook_cell_source.py
+│   ├── immutable_annotations.py  # Python 3.15+ only
+│   ├── precise_annotations.py
 │   └── verify_bibliography.py
 ├── tests/                 # Tests of the hook scripts (`pixi run tests`)
 └── boilerplate/           # Dev environment config templates

@@ -13,6 +13,9 @@ ______________________________________________________________________
 
 Type hints are **mandatory** in every function signature.
 
+- Name the precise type: no `Any`, no `object`, no generic without its arguments
+  (`dict[str, int]`, not `dict`). Where nothing narrower is true, end the line with
+  `# noqa: PAN002 - <reason>`.
 - Do NOT use `from __future__ import annotations` in Python 3.14+ projects — PEP 649
   deferred evaluation makes it unnecessary and changes runtime annotation semantics. For
   projects supporting < 3.14, use it for forward references.
@@ -23,7 +26,8 @@ Prefer immutable data structures throughout.
 
 - `@dataclass(frozen=True)` for all config/state objects, with PEP 257 inline field
   docstrings (an `attr: int` line followed by its own `"""..."""` line).
-- `tuple` / `MappingProxyType` / `frozenset` over `list` / `dict` / `set`.
+- `tuple` / `frozendict` / `frozenset` over `list` / `dict` / `set`. `frozendict` is a
+  builtin from Python 3.15 on; before that, use `MappingProxyType`.
 - Create modified copies via `dataclasses.replace()` or `with_*` methods — never mutate.
 - `NewType` to distinguish same-typed domain values (`Period`, `Age`); `Enum` for
   categorical values instead of string-literal or boolean flags.
