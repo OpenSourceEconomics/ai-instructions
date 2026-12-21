@@ -27,7 +27,8 @@ Prefer immutable data structures throughout.
 - `@dataclass(frozen=True)` for all config/state objects, with PEP 257 inline field
   docstrings (an `attr: int` line followed by its own `"""..."""` line).
 - `tuple` / `frozendict` / `frozenset` over `list` / `dict` / `set`. `frozendict` is a
-  builtin from Python 3.15 on; before that, use `MappingProxyType`.
+  builtin from Python 3.15 on; in a project that supports older versions, use
+  `MappingProxyType`.
 - Create modified copies via `dataclasses.replace()` or `with_*` methods — never mutate.
 - `NewType` to distinguish same-typed domain values (`Period`, `Age`); `Enum` for
   categorical values instead of string-literal or boolean flags.

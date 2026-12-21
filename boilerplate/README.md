@@ -542,11 +542,14 @@ repos:
         name: annotations name precise types
         entry: python .ai-instructions/hooks/precise_annotations.py
         language: python
+        # Parses the project's code, so it must be as new as the project's Python.
+        language_version: python3.15
         files: ^src/.*\.py$
-      # Python 3.15+ only: delete this hook in a project that supports older versions,
-      # which have no builtin `frozendict`. Narrow `files` as above.
+      # `dict`, `list`, `set` in signatures, attributes and aliases. For mappings it
+      # asks for `frozendict` if `requires-python` starts at 3.15 or later, and for
+      # `MappingProxyType` otherwise. Narrow `files` as above.
       - id: immutable-annotations
-        name: signatures and attributes carry immutable containers (Python 3.15+)
+        name: signatures and attributes carry immutable containers
         entry: python .ai-instructions/hooks/immutable_annotations.py
         language: python
         language_version: python3.15
@@ -767,7 +770,6 @@ jobs:
       - name: Refuse imprecise annotations
         run: pixi run --locked -e py314 prek run precise-annotations --all-files
         shell: bash -el {0}
-      # Python 3.15+ only.
       - name: Refuse mutable containers in annotations
         run: pixi run --locked -e py314 prek run immutable-annotations --all-files
         shell: bash -el {0}

@@ -1,20 +1,27 @@
 #!/usr/bin/env python3
-"""Refuse mutable containers in annotations that others rely on. Python 3.15+ only.
+"""Refuse mutable containers in annotations that others rely on.
 
-`IMM001` reports `dict`, `list`, `set`, `MappingProxyType` and the other mutable
-containers in the annotation of a parameter, a return, a class or instance attribute,
-a module-level variable, a type alias or the bound of a type parameter. Use `tuple`,
-`frozenset` or `frozendict`. `MappingProxyType` is refused because it is only a view:
-whoever holds the underlying `dict` can still change it.
+`IMM001` reports `dict`, `list`, `set` and the other mutable containers in the
+annotation of a parameter, a return, a class or instance attribute, a module-level
+variable, a type alias or the bound of a type parameter. Use `tuple`, `frozenset` and,
+for mappings, what the oldest Python version the project supports offers:
+
+- `frozendict`, a builtin from 3.15 on. `MappingProxyType` is then refused too: it is
+  only a view, and whoever holds the underlying `dict` can still change it;
+- `MappingProxyType` before that.
+
+That version is the lower bound of `requires-python` in the project's `pyproject.toml`.
 
 Local variables may be mutable. Abstract types such as `Mapping` and `Sequence` pass,
 since they offer no way to change the value.
 
-`frozendict` is a builtin from Python 3.15 on, so the hook refuses to run on an older
-version. Exempt a line with `# noqa: IMM001 - <reason>`.
+Exempt a line with `# noqa: IMM001 - <reason>`.
 """
 
+import functools
+import re
 import sys
+import tomllib
 from pathlib import Path
 
 from _annotations import Annotation, Violation, report
@@ -34,7 +41,6 @@ MUTABLE = frozenset(
         "collections.abc.MutableMapping",
         "collections.abc.MutableSequence",
         "collections.abc.MutableSet",
-        "types.MappingProxyType",
         "typing.DefaultDict",
         "typing.Deque",
         "typing.Dict",
@@ -48,27 +54,56 @@ MUTABLE = frozenset(
 )
 
 
-def find_violations(path: Path) -> list[Violation]:
-    """Return the annotations in `path` that name a mutable container."""
-    return find(path, _check)
+PROXY = "types.MappingProxyType"
+FROZENDICT_SINCE = (3, 15)
+PYPROJECT = Path("pyproject.toml")
 
 
-def _check(annotation: Annotation, name: str) -> tuple[str, str] | None:
-    if annotation.kind == "local variable" or name not in MUTABLE:
+def find_violations(path: Path, *, has_frozendict: bool = True) -> list[Violation]:
+    """Return the annotations in `path` that name a mutable container.
+
+    `has_frozendict`: whether every supported Python version has `frozendict`, so that
+    `MappingProxyType` is refused as well.
+    """
+    refused = MUTABLE | {PROXY} if has_frozendict else MUTABLE
+    return find(path, functools.partial(_check, refused=refused))
+
+
+def _check(
+    annotation: Annotation, name: str, *, refused: frozenset[str]
+) -> tuple[str, str] | None:
+    if annotation.kind == "local variable" or name not in refused:
         return None
     short = name.rpartition(".")[2]
     return "IMM001", f"{annotation.kind} names a mutable container: `{short}`"
 
 
+def _minimum_python(pyproject: Path) -> tuple[int, int] | None:
+    """Return the lower bound of `requires-python`, or None if there is none."""
+    if not pyproject.is_file():
+        return None
+    project = tomllib.loads(pyproject.read_text(encoding="utf-8")).get("project", {})
+    bound = re.search(
+        r"(?:>=|~=|==)\s*(\d+)\.(\d+)", project.get("requires-python", "")
+    )
+    return (int(bound[1]), int(bound[2])) if bound else None
+
+
 def main(paths: list[str]) -> int:
     """Check every file in `paths`; return 1 if anything was found."""
-    if sys.version_info < (3, 15):
-        print("immutable-annotations needs Python 3.15 or newer, for `frozendict`.")
+    minimum = _minimum_python(PYPROJECT)
+    if minimum is None:
+        print(
+            f"{PYPROJECT} needs a `requires-python` with a lower bound: it decides "
+            "between `frozendict` (3.15 and later) and `MappingProxyType`."
+        )
         return 1
+    has_frozendict = minimum >= FROZENDICT_SINCE
+    mapping = "frozendict" if has_frozendict else "MappingProxyType"
     return report(
         paths,
-        find_violations,
-        hint="Use `tuple`, `frozenset` or `frozendict`, or end the line with "
+        functools.partial(find_violations, has_frozendict=has_frozendict),
+        hint=f"Use `tuple`, `frozenset` or `{mapping}`, or end the line with "
         "`# noqa: IMM001 - <reason>`.",
     )
 

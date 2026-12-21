@@ -154,11 +154,55 @@ def test_main_accepts_file_without_findings(tmp_path: Path, hook):
     assert hook.main([str(path)]) == 0
 
 
-def test_immutable_annotations_needs_python_with_builtin_frozendict(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+PROXY = "from types import MappingProxyType\nA: MappingProxyType[str, int]\n"
+
+
+def _status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, pyproject: str) -> int:
+    """The hook's exit status for a module with a `MappingProxyType`."""
+    (tmp_path / "pyproject.toml").write_text(pyproject)
+    (tmp_path / "module.py").write_text(PROXY)
+    monkeypatch.chdir(tmp_path)
+    return immutable_annotations.main(["module.py"])
+
+
+@pytest.mark.parametrize(
+    ("requires", "expected"),
+    [
+        (">=3.12", 0),
+        (">=3.14,<3.15", 0),
+        ("<3.16,>=3.14", 0),
+        ("~=3.14.0", 0),
+        (">=3.15", 1),
+        ("==3.15.*", 1),
+        (">= 3.16", 1),
+    ],
+)
+def test_mapping_proxy_is_refused_once_every_supported_python_has_frozendict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requires: str, expected: int
 ):
-    path = tmp_path / "module.py"
-    path.write_text("def f(a: int) -> int: ...\n")
-    monkeypatch.setattr(immutable_annotations.sys, "version_info", (3, 14, 0))
-    status = immutable_annotations.main([str(path)])
-    assert (status, "3.15" in capsys.readouterr().out) == (1, True)
+    pyproject = f'[project]\nrequires-python = "{requires}"\n'
+    assert _status(tmp_path, monkeypatch, pyproject=pyproject) == expected
+
+
+@pytest.mark.parametrize(
+    "pyproject",
+    ["", "[project]\n", '[project]\nrequires-python = "<3.15"\n'],
+    ids=["no project table", "no requires-python", "no lower bound"],
+)
+def test_immutable_annotations_asks_for_the_minimum_python(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    pyproject: str,
+):
+    status = _status(tmp_path, monkeypatch, pyproject=pyproject)
+    assert (status, "requires-python" in capsys.readouterr().out) == (1, True)
+
+
+def test_dict_is_refused_whatever_the_minimum_python(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    (tmp_path / "pyproject.toml").write_text('[project]\nrequires-python = ">=3.12"\n')
+    (tmp_path / "module.py").write_text("def f(a: dict[str, int]): ...\n")
+    monkeypatch.chdir(tmp_path)
+    assert immutable_annotations.main(["module.py"]) == 1

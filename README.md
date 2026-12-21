@@ -106,7 +106,7 @@ ai-instructions/
 │   ├── check_pre_push_installed.py
 │   ├── dead_code.py
 │   ├── fix_notebook_cell_source.py
-│   ├── immutable_annotations.py  # Python 3.15+ only
+│   ├── immutable_annotations.py
 │   ├── precise_annotations.py
 │   └── verify_bibliography.py
 ├── tests/                 # Tests of the hook scripts (`pixi run tests`)
