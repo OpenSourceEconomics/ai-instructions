@@ -26,7 +26,7 @@ Two checks worth calling out, because they need whole-file reading rather than g
 - **Deep modules**: in each `src/` file, public functions must precede private `_`
   helpers. Flag files where helpers are interleaved with or precede the public API.
 - **Docstrings/comments describing history**: flag "previously", "now", "formerly", "the
-  old", "before the fix", PR numbers, and hardware- or model-size-specific magic numbers
+  old", "before the fix", review labels (`F1`, `round-3`; PR numbers are fine), and hardware- or model-size-specific magic numbers
   — in source *and* tests.
 
 ## Output

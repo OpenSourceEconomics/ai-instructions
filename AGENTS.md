@@ -209,11 +209,11 @@ class _CacheEntry:
 
 ### No internal references, no model-specific magic numbers
 
-**A comment may not name anything a reader cannot reach from the checkout.** The reader
-has no access to the conversation, review, or tracker. Banned in comments, docstrings,
-and test names:
+**A comment may not name anything a reader cannot look up.** PR and issue numbers can be
+looked up, so they are fine as pointers (`see pylcm #409`), as long as the comment makes
+sense without opening them. Labels that exist only in a review or a conversation cannot.
+Banned in comments, docstrings, and test names:
 
-- **PR and issue numbers** — `#123 fixed the timeout`.
 - **Audit and review finding labels** — `(E4, F7 guard)`, `the F1 bug`. `F7` resolves
   only to a conversation that is over.
 - **Review round numbers** — `round-3 audit F2`.
@@ -232,7 +232,7 @@ the comment was written against. State the qualitative dependency instead.
 # stays at one batch however many batches run.
 ```
 
-The `no-internal-references` hook catches the labelled forms; unlabelled history stays a
+The `no-internal-references` hook catches the review labels; unlabelled history stays a
 review responsibility.
 
 ### Bulleted lists for enumerated cases

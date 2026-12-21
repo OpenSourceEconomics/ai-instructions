@@ -62,8 +62,8 @@ context. Do not reuse answers from previous runs. Each invocation is independent
    Do not proceed until the submodule is confirmed ready with modules/ and profiles/.
 
 2. **Interview: project tier.** First, check if `AGENTS.md` (or a legacy `CLAUDE.md`)
-   already contains a `@.ai-instructions/profiles/` include line. If so, infer the tier from the
-   profile name and skip this question — just confirm to the user what tier was detected.
+   already contains a `Project tier:` line or a `@.ai-instructions/profiles/` include
+   line. If so, take the tier from there and skip this question — just confirm to the user what tier was detected.
 
    If no tier is stored, use AskUserQuestion with a single-select question. Options:
 
@@ -74,9 +74,9 @@ context. Do not reuse answers from previous runs. Each invocation is independent
    Do not guess. Do not proceed until the user answers. Do not combine this question
    with any other question.
 
-3. **Interview: additional modules.** First, check if `AGENTS.md` already contains
-   `@.ai-instructions/modules/` include lines. If so, show the user the currently
-   included modules and ask if they want to change anything. If they're happy, skip
+3. **Interview: additional modules.** First, check if `AGENTS.md` already names
+   modules, in a "Shared standards" table or in `@.ai-instructions/modules/` include
+   lines. If so, show the user the currently named modules and ask if they want to change anything. If they're happy, skip
    ahead.
 
    If no modules are stored (or the user wants to change), read the tier profile to see
@@ -296,10 +296,16 @@ context. Do not reuse answers from previous runs. Each invocation is independent
    Structure:
 
    ```markdown
-   @.ai-instructions/profiles/<tier-profile>.md
-   @.ai-instructions/modules/<extra-module>.md
+   @.ai-instructions/AGENTS.md
 
    # Project Name
+
+   ## Shared standards
+
+   Project tier: <tier>.
+
+   <intro and table from the AGENTS.md section of `boilerplate/README.md`, with only the
+   rows for the tier's modules and the extra modules>
 
    ## Overview
 
@@ -314,8 +320,9 @@ context. Do not reuse answers from previous runs. Each invocation is independent
    <project-specific structure, key directories, conventions>
    ```
 
-   If an AGENTS.md already exists, preserve existing project-specific content and only
-   update the `@`-include lines at the top.
+   If an AGENTS.md already exists, preserve existing project-specific content. Keep an
+   existing table and any modules imported next to it; add a missing tier line or row.
+   If the file imports a profile instead, propose replacing that import by the table.
 
 8. **Propose changes.** Show each proposed change as a before/after diff. Group by file.
     For environment/task renames, also check and update:

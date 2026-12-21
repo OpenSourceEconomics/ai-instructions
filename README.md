@@ -20,13 +20,20 @@ Claude Code; ignored as plain text by Codex, Copilot, Cursor), then project-spec
 content below:
 
 ```markdown
-@.ai-instructions/profiles/tier-b-research.md
-@.ai-instructions/modules/jax.md
+@.ai-instructions/AGENTS.md
 
 # Your Project
 
+## Shared standards
+
+(table: which shared file to read before which work)
+
 Project-specific instructions below...
 ```
+
+Copy the table from `boilerplate/README.md`. Importing a whole profile instead still
+works in Claude Code, but it loads every module in every session, and the other tools do
+not resolve it.
 
 `AGENTS.md` is the only instruction file; don't add `CLAUDE.md` or `GEMINI.md` wrappers.
 Claude Code reads `AGENTS.md` only when no `CLAUDE.md` exists in the project or any
@@ -162,8 +169,9 @@ git commit -m "Update ai-instructions"
 | GitHub Copilot | Yes (auto)         | No                     |
 | Cursor         | Yes (auto)         | No                     |
 
-Tools without `@`-include support ignore the `@` lines as plain text but still read the
-project-specific content in `AGENTS.md`.
+Tools without `@`-include support see the `@` lines as plain text, so they load the
+shared standards only if the agent opens the files itself. The table in `AGENTS.md`
+tells it when to.
 
 ## Source
 

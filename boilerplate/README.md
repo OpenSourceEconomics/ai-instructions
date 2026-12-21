@@ -27,15 +27,39 @@ it.
 
 ### AGENTS.md (project root)
 
-Put `@`-includes for shared standards at the top, then project-specific content below.
-Claude Code resolves the includes; other tools ignore them as plain text but still read
-the project-specific sections.
+Import the core standards at the top, then name every shared file in a table that says
+which work it is for. Claude Code resolves the import; other tools see it as plain text,
+so without the table it depends on the agent whether the standards are read at all. Keep
+only the rows the project needs. Import a module as well only if nearly every session
+uses it.
 
 ```markdown
-@.ai-instructions/profiles/tier-b-research.md
-@.ai-instructions/modules/jax.md
+@.ai-instructions/AGENTS.md
 
 # Project Name
+
+## Shared standards
+
+Project tier: B (research).
+
+These files bind as much as this one. Read every matching row before your first edit,
+test or review in that area, unless its text is already in your context: Claude Code
+loads the `@` file above by itself, Codex does not. Name the files you read in your
+final report and in any handoff.
+
+| Before you work on                                        | Read in full                                    |
+| --------------------------------------------------------- | ----------------------------------------------- |
+| Anything in this repository                               | `.ai-instructions/AGENTS.md`                    |
+| Equations, estimators, numerical tolerances               | `.ai-instructions/modules/math.md`              |
+| JAX arrays, `jit`/`vmap`/`grad`, precision, randomness    | `.ai-instructions/modules/jax.md`, `math.md`    |
+| optimagic calls, optimizer settings, convergence claims   | `.ai-instructions/modules/optimagic.md`         |
+| Functions combined by dags                                | `.ai-instructions/modules/dags.md`              |
+| Type aliases, exception classes, `@beartype`              | `.ai-instructions/modules/beartype.md`          |
+| pandas code                                               | `.ai-instructions/modules/pandas.md`            |
+| Figures                                                   | `.ai-instructions/modules/plotting.md`          |
+| `task_*.py` files, pytask configuration                   | `.ai-instructions/modules/pytask.md`            |
+| Moving files between top-level folders                    | `.ai-instructions/modules/project-structure.md` |
+| CUDA environments in `pyproject.toml`                     | `.ai-instructions/modules/pixi-cuda.md`         |
 
 ## Overview
 
@@ -236,11 +260,11 @@ src.exclude = [ ".ai-instructions" ]
 rules.ambiguous-protocol-member = "error"
 rules.deprecated = "error"
 rules.division-by-zero = "error"
-rules.ignore-comment-unknown-rule = "error"
 rules.ineffective-final = "error"
 rules.invalid-enum-member-annotation = "error"
 rules.invalid-ignore-comment = "error"
 rules.invalid-legacy-positional-parameter = "error"
+rules.unknown-rule-in-ignore-comment = "error"
 
 [tool.pytest]
 ini_options.addopts = [ "--pdbcls=pdbp:Pdb" ]
@@ -377,7 +401,7 @@ repos:
       - id: check-hooks-apply
       - id: check-useless-excludes
   - repo: https://github.com/tox-dev/pyproject-fmt
-    rev: v2.31.4
+    rev: v2.31.6
     hooks:
       - id: pyproject-fmt
   - repo: https://github.com/lyz-code/yamlfix
@@ -423,7 +447,7 @@ repos:
     hooks:
       - id: check-github-workflows
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.7
+    rev: v0.17.8
     hooks:
       - id: ruff-check
         args:
@@ -438,14 +462,14 @@ repos:
           - pyi
           - python
   - repo: https://github.com/astral-sh/ty-pre-commit
-    rev: v1.4.0
+    rev: v1.5.0
     hooks:
       - id: ty
         # Run ty directly so import resolution uses `[tool.ty] environment.python`.
         # Keep this dependency pin aligned with the hook revision above.
         entry: ty check
         additional_dependencies:
-          - ty==1.4.0
+          - ty==1.5.0
   - repo: https://github.com/kynan/nbstripout
     rev: 0.9.2
     hooks:
@@ -523,13 +547,13 @@ repos:
         entry: ^\s*#\s*[-=#_*]{10,}\s*$
         types:
           - python
-      # Catches the labelled forms only — PR/issue numbers, `E<n>`/`F<n>`
-      # finding labels, `round-<n>`, `pre-fix`. Prose that rehearses history
-      # without a label stays a review responsibility.
+      # Catches review labels: `E<n>`/`F<n>` findings, `round-<n>`, `pre-fix`.
+      # PR and issue numbers pass, since a reader can look them up. Prose that
+      # rehearses history without a label stays a review responsibility.
       - id: no-internal-references
         name: no references a reader cannot reach from the checkout
         language: pygrep
-        entry: '(?:^|[\s(\[])\#[0-9]{2,5}\b(?!\.[0-9])|(?i:\b(?:round|wave)-[0-9]+\b)|(?i:\b(?:audit|review|finding|witness|defect|bug|fix|guard)\s+)(?:finding\s+)?[EF][0-9]{1,2}\b|\b[EF][0-9]{1,2}(?i:\s+(?:fix|guard|bug|defect|witness|signature|regression|finding|audit)\b)|(?:^|\s)\((?:the\s+)?(?!(?:F8|F16|F32|F64)\b)[EF][0-9]{1,2}[''’]?(?:\s*[,/]\s*[EF][0-9]{1,2}[''’]?)*(?:[,)\s])|(?i:\b(?:pre|post)-fix\b)'
+        entry: '(?i:\b(?:round|wave)-[0-9]+\b)|(?i:\b(?:audit|review|finding|witness|defect|bug|fix|guard)\s+)(?:finding\s+)?[EF][0-9]{1,2}\b|\b[EF][0-9]{1,2}(?i:\s+(?:fix|guard|bug|defect|witness|signature|regression|finding|audit)\b)|(?:^|\s)\((?:the\s+)?(?!(?:F8|F16|F32|F64)\b)[EF][0-9]{1,2}[''’]?(?:\s*[,/]\s*[EF][0-9]{1,2}[''’]?)*(?:[,)\s])|(?i:\b(?:pre|post)-fix\b)'
         types:
           - python
 ci:
@@ -600,12 +624,9 @@ than for coverage, since a hook that cries wolf gets excluded wholesale. It matc
 finding label only next to the vocabulary that makes it a reference (`audit F2`,
 `the F1 bug`, `(E4, F7 guard)`), never a bare `F7`; a parenthesised label list only
 after a delimiter, so a call's argument list (`floordiv(E1, E2)`) and a dtype tuple
-(`(F32, BF16)`) stay clean; and an issue number only at two-to-five digits without a
-decimal tail, so a CSS hex colour (`#000000`), an ordinal (`case #2`) and a citation
-(`AMS55 #15.3.10`) stay clean. Measured against the installed `jax` source — 618 files,
-no relation to any project's audit vocabulary — it produces six hits, all six genuine
-PR/issue references in comments, and no false positives. Projects that legitimately use
-`E<n>`/`F<n>` as mathematical notation should `exclude:` those modules.
+(`(F32, BF16)`) stay clean. PR and issue numbers (`#409`) are allowed: a reader can look
+them up, while `F7` resolves only to a review that is over. Projects that legitimately
+use `E<n>`/`F<n>` as mathematical notation should `exclude:` those modules.
 
 It is scoped to `python` to match its siblings. Widening it to `markdown` catches design
 notes too, at the cost of tripping on any document that quotes the banned forms as
@@ -629,7 +650,7 @@ repos:
       - id: end-of-file-fixer
       - id: trailing-whitespace
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.7
+    rev: v0.17.8
     hooks:
       - id: ruff-check
         args:
@@ -682,7 +703,7 @@ jobs:
           - py314
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: prefix-dev/setup-pixi@v0.11.3
+      - uses: prefix-dev/setup-pixi@v0.11.4
         with:
           pixi-version: v0.86.0
           cache: true
@@ -710,7 +731,7 @@ jobs:
         with:
           # `.ai-instructions` carries the dead-code script.
           submodules: true
-      - uses: prefix-dev/setup-pixi@v0.11.3
+      - uses: prefix-dev/setup-pixi@v0.11.4
         with:
           pixi-version: v0.86.0
           cache: true
