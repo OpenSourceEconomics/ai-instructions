@@ -10,7 +10,10 @@ for mappings, what the oldest Python version the project supports offers:
   only a view, and whoever holds the underlying `dict` can still change it;
 - `MappingProxyType` before that.
 
-That version is the lower bound of `requires-python` in the project's `pyproject.toml`.
+That version is the lower bound of `requires-python` in the project's `pyproject.toml`,
+written as `>=3.14`, `~=3.14` or `==3.14.*`, also with a patch version or next to other
+constraints (`>=3.12,<4`). Other valid forms, such as `>3.14` or `>=3`, are not read;
+the hook then stops with an error.
 
 Local variables may be mutable. Abstract types such as `Mapping` and `Sequence` pass,
 since they offer no way to change the value.
@@ -79,7 +82,7 @@ def _check(
 
 
 def _minimum_python(pyproject: Path) -> tuple[int, int] | None:
-    """Return the lower bound of `requires-python`, or None if there is none."""
+    """Return the lower bound of `requires-python`, or None if it cannot be read."""
     if not pyproject.is_file():
         return None
     project = tomllib.loads(pyproject.read_text(encoding="utf-8")).get("project", {})
@@ -94,8 +97,9 @@ def main(paths: list[str]) -> int:
     minimum = _minimum_python(PYPROJECT)
     if minimum is None:
         print(
-            f"{PYPROJECT} needs a `requires-python` with a lower bound: it decides "
-            "between `frozendict` (3.15 and later) and `MappingProxyType`."
+            f"{PYPROJECT} needs a `requires-python` with a lower bound written as "
+            "`>=3.14`, `~=3.14` or `==3.14.*`: it decides between `frozendict` (3.15 "
+            "and later) and `MappingProxyType`."
         )
         return 1
     has_frozendict = minimum >= FROZENDICT_SINCE

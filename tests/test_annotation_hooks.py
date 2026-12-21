@@ -140,6 +140,11 @@ def test_precise_annotations_reports(tmp_path: Path, source: str, expected: str)
             id="object where the data model asks for it",
         ),
         pytest.param(
+            "from typing import Any\n"
+            "def f(a: Any): ...  # noqa: ANN401, PAN002 - dynamic serialization",
+            id="exempt from ruff's rule as well",
+        ),
+        pytest.param(
             "def f(a: object): ...  # noqa: PAN001 - any value can be hashed",
             id="exception with a reason",
         ),
@@ -181,6 +186,7 @@ def _status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, pyproject: str) 
         (">=3.14,<3.15", 0),
         ("<3.16,>=3.14", 0),
         ("~=3.14.0", 0),
+        ("==3.14.*", 0),
         (">=3.15", 1),
         ("==3.15.*", 1),
         (">= 3.16", 1),
@@ -195,8 +201,13 @@ def test_mapping_proxy_is_refused_once_every_supported_python_has_frozendict(
 
 @pytest.mark.parametrize(
     "pyproject",
-    ["", "[project]\n", '[project]\nrequires-python = "<3.15"\n'],
-    ids=["no project table", "no requires-python", "no lower bound"],
+    [
+        pytest.param("", id="no project table"),
+        pytest.param("[project]\n", id="no requires-python"),
+        pytest.param('[project]\nrequires-python = "<3.15"\n', id="no lower bound"),
+        pytest.param('[project]\nrequires-python = ">3.14"\n', id="unread: above"),
+        pytest.param('[project]\nrequires-python = ">=3"\n', id="unread: major only"),
+    ],
 )
 def test_immutable_annotations_asks_for_the_minimum_python(
     tmp_path: Path,
@@ -205,7 +216,7 @@ def test_immutable_annotations_asks_for_the_minimum_python(
     pyproject: str,
 ):
     status = _status(tmp_path, monkeypatch, pyproject=pyproject)
-    assert (status, "requires-python" in capsys.readouterr().out) == (1, True)
+    assert (status, "`>=3.14`" in capsys.readouterr().out) == (1, True)
 
 
 def test_immutable_annotations_needs_a_pyproject(
@@ -213,7 +224,7 @@ def test_immutable_annotations_needs_a_pyproject(
 ):
     monkeypatch.chdir(tmp_path)
     status = immutable_annotations.main(["module.py"])
-    assert (status, "requires-python" in capsys.readouterr().out) == (1, True)
+    assert (status, "`>=3.14`" in capsys.readouterr().out) == (1, True)
 
 
 def test_dict_is_refused_whatever_the_minimum_python(

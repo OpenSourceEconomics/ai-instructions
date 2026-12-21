@@ -10,7 +10,12 @@ returns, attributes, variables, type aliases and the bounds of type parameters. 
 ANN401 sees only a bare `Any` in a signature. For generics without arguments (`dict`
 for `dict[str, int]`), turn on ty's `missing-type-argument`.
 
-Exempt a line with `# noqa: PAN002 - <reason>`.
+`object` is right for a function that accepts every value, but the hook cannot tell that
+from `object` written for want of the real type, so it asks for a reason there as well.
+
+Exempt a line with `# noqa: PAN001 - <reason>` for `object` and
+`# noqa: PAN002 - <reason>` for `Any`. A bare `Any` in a signature needs
+`# noqa: ANN401, PAN002 - <reason>` where ruff's ANN401 is on.
 """
 
 import sys
@@ -59,7 +64,8 @@ def main(paths: list[str]) -> int:
     return report(
         paths,
         find_violations,
-        hint="Name the precise type, or end the line with `# noqa: <code> - <reason>`.",
+        hint="Name the precise type, or end the line with `# noqa: <code> - <reason>` "
+        "(`# noqa: ANN401, PAN002 - <reason>` for a bare `Any` in a signature).",
     )
 
 
