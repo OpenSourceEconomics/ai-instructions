@@ -8,6 +8,7 @@ looks like the check is running when it never fires. This runs at pre-commit
 stage, so the omission surfaces on the first commit rather than after a bad push.
 """
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -52,14 +53,19 @@ def main() -> int:
         return 0
 
     hook = hooks_dir / "pre-push"
-    if hook.is_file() and any(
-        marker in hook.read_text(encoding="utf-8", errors="replace")
-        for marker in MARKERS
+    if (
+        hook.is_file()
+        and os.access(hook, os.X_OK)  # git skips a hook that is not executable
+        and any(
+            marker in hook.read_text(encoding="utf-8", errors="replace")
+            for marker in MARKERS
+        )
     ):
         return 0
 
     print(
-        f"{CONFIG} declares pre-push hooks, but {hook} is missing or not managed.\n"
+        f"{CONFIG} declares pre-push hooks, but {hook} is missing, not executable "
+        "or not managed.\n"
         "Those hooks are silently not running. Install them once per clone:\n\n"
         "    prek install -t pre-push\n"
     )

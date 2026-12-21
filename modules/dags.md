@@ -81,7 +81,7 @@ from dags import rename_arguments
 
 adapted = rename_arguments(
     func=third_party_fn,
-    rename={"x": "consumption", "y": "leisure"},
+    mapper={"x": "consumption", "y": "leisure"},
 )
 ```
 

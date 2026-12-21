@@ -30,6 +30,7 @@ import json
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -53,6 +54,9 @@ REVISED_PREPRINT_DOI = "10.2139/ssrn."
 A later year on such an entry cites a revision, not a different work; an earlier
 year still contradicts the record.
 """
+
+PLAIN_LETTERS = str.maketrans({"ø": "o", "ł": "l", "æ": "ae", "œ": "oe"})
+"""Letters that Unicode does not decompose into a plain letter and an accent."""
 
 IDENTIFYING_FIELDS = ("title", "year")
 ALIASES = {
@@ -110,15 +114,25 @@ class Report:
         self.warnings.append(f"{entry.path}:{entry.line}: [{entry.key}] {message}")
 
 
-def parse_bibtex(text: str, path: Path) -> list[Entry]:
-    """Parse `text` into entries, tracking brace depth so nested values survive."""
+def parse_bibtex(text: str, path: Path, report: Report) -> list[Entry]:
+    """Parse `text` into entries, tracking brace depth so nested values survive.
+
+    An entry that is never closed, and content without any entry, is an error in
+    `report`: skipping it would pass a file that was not checked.
+    """
     entries: list[Entry] = []
-    for match in re.finditer(r"@(\w+)\s*\{", text):
+    matches = list(re.finditer(r"@(\w+)\s*\{", text))
+    if text.strip() and not matches:
+        report.errors.append(f"{path}: has content but no BibTeX entry")
+    for match in matches:
         entry_type = match.group(1).lower()
         if entry_type in SKIPPED_TYPES:
             continue
+        line = text.count("\n", 0, match.start()) + 1
         body = _read_balanced(text, match.end() - 1)
         if body is None:
+            key = text[match.end() :].partition(",")[0].strip()
+            report.errors.append(f"{path}:{line}: [{key}] entry is never closed")
             continue
         key, _, rest = body.partition(",")
         entries.append(
@@ -127,7 +141,7 @@ def parse_bibtex(text: str, path: Path) -> list[Entry]:
                 entry_type=entry_type,
                 fields=_parse_fields(rest),
                 path=path,
-                line=text.count("\n", 0, match.start()) + 1,
+                line=line,
             )
         )
     return entries
@@ -163,14 +177,10 @@ def _parse_fields(text: str) -> dict[str, str]:
 
 def _read_value(text: str, start: int) -> tuple[str, int]:
     """Read one field value beginning at `start`; return it with the next index."""
-    while start < len(text) and text[start].isspace():
-        start += 1
     if start >= len(text):
         return "", start
-    if text[start] == "{":
-        inner = _read_balanced(text, start)
-        if inner is not None:
-            return inner.strip(), start + len(inner) + 2
+    if text[start] == "{" and (inner := _read_balanced(text, start)) is not None:
+        return inner.strip(), start + len(inner) + 2
     if text[start] == '"':
         end = text.find('"', start + 1)
         if end != -1:
@@ -190,10 +200,17 @@ def get_field(entry: Entry, name: str) -> str:
 
 
 def normalize(value: str) -> str:
-    """Reduce a LaTeX-flavored string to comparable lowercase words."""
+    """Reduce a LaTeX-flavored string to comparable lowercase words without accents."""
+    value = re.sub(r"\\(?:[\"'`^~=.]|[Hbcdkruv](?![a-zA-Z]))\s*", "", value)
+    value = re.sub(r"\\(?:aa|AA)(?![a-zA-Z])\s*", "a", value)
+    value = re.sub(
+        r"\\(ss|ae|oe|[ijlo])(?![a-zA-Z])\s*", r"\1", value, flags=re.IGNORECASE
+    )
     value = re.sub(r"\\[a-zA-Z]+\s*", " ", value)
     value = re.sub(r"[{}\\$]", "", value)
-    value = re.sub(r"[^\w\s]", " ", value.lower())
+    value = unicodedata.normalize("NFKD", value.casefold().translate(PLAIN_LETTERS))
+    value = "".join(c for c in value if not unicodedata.combining(c))
+    value = re.sub(r"[^\w\s]", " ", value)
     return re.sub(r"\s+", " ", value).strip()
 
 
@@ -280,7 +297,12 @@ def compare_metadata(entry: Entry, record: dict, report: Report) -> None:
     if authors and claimed_author:
         actual_surname = normalize(authors[0].get("family", ""))
         claimed_surname = first_surname(claimed_author)
-        if actual_surname and claimed_surname and actual_surname != claimed_surname:
+        if (
+            actual_surname
+            and claimed_surname
+            # `Eva von Example` gives `example`: the particle is not part of the match.
+            and not f" {actual_surname}".endswith(f" {claimed_surname}")
+        ):
             report.warn(
                 entry,
                 f"first author {claimed_surname!r} does not match "
@@ -396,7 +418,7 @@ def main(argv: list[str] | None = None) -> int:
     entries: list[Entry] = []
     for path in options.files:
         try:
-            entries.extend(parse_bibtex(path.read_text(encoding="utf-8"), path))
+            entries.extend(parse_bibtex(path.read_text(encoding="utf-8"), path, report))
         except (OSError, UnicodeDecodeError) as error:
             report.errors.append(f"{path}: could not read: {error}")
 
