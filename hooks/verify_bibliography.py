@@ -30,6 +30,7 @@ import json
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -53,6 +54,9 @@ REVISED_PREPRINT_DOI = "10.2139/ssrn."
 A later year on such an entry cites a revision, not a different work; an earlier
 year still contradicts the record.
 """
+
+PLAIN_LETTERS = str.maketrans({"ø": "o", "ł": "l", "æ": "ae", "œ": "oe"})
+"""Letters that Unicode does not decompose into a plain letter and an accent."""
 
 IDENTIFYING_FIELDS = ("title", "year")
 ALIASES = {
@@ -173,14 +177,10 @@ def _parse_fields(text: str) -> dict[str, str]:
 
 def _read_value(text: str, start: int) -> tuple[str, int]:
     """Read one field value beginning at `start`; return it with the next index."""
-    while start < len(text) and text[start].isspace():
-        start += 1
     if start >= len(text):
         return "", start
-    if text[start] == "{":
-        inner = _read_balanced(text, start)
-        if inner is not None:
-            return inner.strip(), start + len(inner) + 2
+    if text[start] == "{" and (inner := _read_balanced(text, start)) is not None:
+        return inner.strip(), start + len(inner) + 2
     if text[start] == '"':
         end = text.find('"', start + 1)
         if end != -1:
@@ -200,10 +200,17 @@ def get_field(entry: Entry, name: str) -> str:
 
 
 def normalize(value: str) -> str:
-    """Reduce a LaTeX-flavored string to comparable lowercase words."""
+    """Reduce a LaTeX-flavored string to comparable lowercase words without accents."""
+    value = re.sub(r"\\(?:[\"'`^~=.]|[Hbcdkruv](?![a-zA-Z]))\s*", "", value)
+    value = re.sub(r"\\(?:aa|AA)(?![a-zA-Z])\s*", "a", value)
+    value = re.sub(
+        r"\\(ss|ae|oe|[ijlo])(?![a-zA-Z])\s*", r"\1", value, flags=re.IGNORECASE
+    )
     value = re.sub(r"\\[a-zA-Z]+\s*", " ", value)
     value = re.sub(r"[{}\\$]", "", value)
-    value = re.sub(r"[^\w\s]", " ", value.lower())
+    value = unicodedata.normalize("NFKD", value.casefold().translate(PLAIN_LETTERS))
+    value = "".join(c for c in value if not unicodedata.combining(c))
+    value = re.sub(r"[^\w\s]", " ", value)
     return re.sub(r"\s+", " ", value).strip()
 
 
@@ -290,7 +297,12 @@ def compare_metadata(entry: Entry, record: dict, report: Report) -> None:
     if authors and claimed_author:
         actual_surname = normalize(authors[0].get("family", ""))
         claimed_surname = first_surname(claimed_author)
-        if actual_surname and claimed_surname and actual_surname != claimed_surname:
+        if (
+            actual_surname
+            and claimed_surname
+            # `Eva von Example` gives `example`: the particle is not part of the match.
+            and not f" {actual_surname}".endswith(f" {claimed_surname}")
+        ):
             report.warn(
                 entry,
                 f"first author {claimed_surname!r} does not match "

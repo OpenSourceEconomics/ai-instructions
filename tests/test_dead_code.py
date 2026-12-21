@@ -1,3 +1,6 @@
+"""What a project sees when it runs the dead-code hook."""
+
+from collections.abc import Callable
 from pathlib import Path
 
 import dead_code
@@ -8,37 +11,163 @@ consumers = ["src"]
 internal = ["src/_project/"]
 public = ["src/project/"]
 """
+ALLOW = """
+[[tool.dead-code.allow]]
+path = "src/_project/*.py"
+name = "left*"
+"""
+REASON = 'reason = "Called by name from the command line."\n'
+LEFTOVER = "\n\ndef leftover():\n    return 2\n"
+CORE = "src/_project/core.py"
+API = "src/project/api.py"
+FILES = {
+    "pyproject.toml": CONFIG,
+    CORE: "def compute():\n    return 1\n",
+    API: "from _project.core import compute\n\n\ndef solve():\n    return compute()\n",
+    "tests/test_api.py": (
+        "import pytest\nfrom project.api import solve\n\n\n"
+        "@pytest.fixture\ndef case():\n    return 1\n\n\n"
+        "def test_solve(case):\n    assert solve() == case\n"
+    ),
+}
+
+type Run = Callable[..., tuple[int, str]]
 
 
 @pytest.fixture
-def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A project whose one internal function is called by its public one."""
-    for name, text in {
-        "pyproject.toml": CONFIG,
-        "src/_project/core.py": "def compute():\n    return 1\n",
-        "src/project/api.py": (
-            "from _project.core import compute\n\ndef solve():\n    return compute()\n"
+def run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> Run:
+    """Run the hook in a clean project to which `more` text is added, by file."""
+
+    def _run(more: dict[str, str] | None = None) -> tuple[int, str]:
+        for name in FILES | (more or {}):
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(FILES.get(name, "") + (more or {}).get(name, ""))
+        monkeypatch.chdir(tmp_path)
+        status = dead_code.main()
+        return status, capsys.readouterr().out
+
+    return _run
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        pytest.param({}, id="everything is used"),
+        pytest.param({API: LEFTOVER}, id="unused public function is the API"),
+        pytest.param(
+            {
+                CORE: "\n\nclass Box:\n    size = 1\n\n    def __len__(self):\n"
+                "        return 1\n\n\nBOX = Box()\n"
+            },
+            id="data-model method and class attribute",
         ),
-        "tests/test_api.py": (
-            "from project.api import solve\n\n\ndef test_solve():\n    solve()\n"
+        pytest.param(
+            {
+                "tests/test_core.py": "import pytest\n\n\ndef test_raises():\n"
+                "    with pytest.raises(TypeError):\n\n        def broken():\n"
+                "            return 1\n"
+            },
+            id="definition that is meant to fail",
         ),
-    }.items():
-        path = tmp_path / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        pytest.param(
+            {
+                "pyproject.toml": 'registering-decorators = ["@register"]\n',
+                CORE: "\n\ndef register(func):\n    return func\n\n\n"
+                "@register\ndef rule():\n    return 1\n",
+            },
+            id="function that a decorator registers",
+        ),
+        pytest.param(
+            {"pyproject.toml": ALLOW + REASON, CORE: LEFTOVER},
+            id="allowed with a reason",
+        ),
+    ],
+)
+def test_main_accepts(run: Run, more: dict[str, str]):
+    assert run(more) == (0, "")
+
+
+@pytest.mark.parametrize(
+    ("more", "message"),
+    [
+        pytest.param(
+            {CORE: LEFTOVER}, f"{CORE}:5: unused function 'leftover'\n", id="unused"
+        ),
+        pytest.param(
+            {
+                CORE: LEFTOVER,
+                "tests/test_core.py": "from _project.core import leftover\n\n\n"
+                "def test_leftover():\n    leftover()\n",
+            },
+            f"{CORE}:5: unused function 'leftover' (used only by tests)",
+            id="used only by tests",
+        ),
+        pytest.param(
+            {API: "\n\ndef _helper():\n    return 2\n"},
+            f"{API}:8: unused function '_helper'",
+            id="private function of the public package",
+        ),
+        pytest.param(
+            {CORE: "\n\nclass Leftover:\n    pass\n"},
+            f"{CORE}:5: unused class 'Leftover'",
+            id="class",
+        ),
+        pytest.param(
+            {"tests/test_api.py": "\n\ndef helper():\n    return 1\n"},
+            "tests/test_api.py:14: unused function 'helper'",
+            id="helper in the tests",
+        ),
+        pytest.param(
+            {
+                "tests/test_core.py": "import contextlib\n\n\ndef test_plain_with():\n"
+                "    with contextlib.suppress(TypeError):\n\n        def unused():\n"
+                "            return 1\n"
+            },
+            "unused function 'unused'",
+            id="definition in another with block",
+        ),
+        pytest.param(
+            {"pyproject.toml": ALLOW + REASON},
+            "allow entry src/_project/*.py::left* matches nothing; remove it.",
+            id="outdated allow entry",
+        ),
+    ],
+)
+def test_main_refuses_and_says_what(run: Run, more: dict[str, str], message: str):
+    status, output = run(more)
+    assert (status, message in output) == (1, True)
+
+
+@pytest.mark.parametrize(
+    ("more", "message"),
+    [
+        pytest.param({"pyproject.toml": ALLOW}, "has no reason", id="allow, no reason"),
+        pytest.param({CORE: "\ndef broken(:\n"}, "could not read", id="syntax error"),
+    ],
+)
+def test_main_stops_when_it_cannot_judge(run: Run, more: dict[str, str], message: str):
+    with pytest.raises(SystemExit, match=message):
+        run(more)
+
+
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        pytest.param("", r"no \[tool.dead-code\] table", id="no table"),
+        pytest.param(
+            '[tool.dead-code]\nconsumers = ["src"]\n',
+            "neither `internal` nor `public`",
+            id="nothing in scope",
+        ),
+    ],
+)
+def test_main_stops_on_unusable_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str, message: str
+):
+    (tmp_path / "pyproject.toml").write_text(config)
     monkeypatch.chdir(tmp_path)
-    return tmp_path
-
-
-@pytest.mark.usefixtures("project")
-def test_main_accepts_code_that_is_used():
-    assert dead_code.main() == 0
-
-
-def test_main_refuses_internal_function_that_only_tests_call(project: Path):
-    core = project / "src/_project/core.py"
-    core.write_text(core.read_text() + "\n\ndef leftover():\n    return 2\n")
-    (project / "tests/test_core.py").write_text(
-        "from _project.core import leftover\n\n\ndef test_leftover():\n    leftover()\n"
-    )
-    assert dead_code.main() == 1
+    with pytest.raises(SystemExit, match=message):
+        dead_code.main()

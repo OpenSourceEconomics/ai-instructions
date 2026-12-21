@@ -45,6 +45,10 @@ def _codes(find, tmp_path: Path, source: str) -> list[str]:
             id="through the module",
         ),
         pytest.param(
+            "import collections.abc\nA: collections.abc.MutableSequence[int]",
+            id="through a submodule",
+        ),
+        pytest.param(
             "from collections import deque as queue\ndef f(a: queue[int]): ...",
             id="renamed import",
         ),
@@ -127,6 +131,11 @@ def test_precise_annotations_reports(tmp_path: Path, source: str, expected: str)
     [
         pytest.param("def f(a: int) -> str: ...", id="precise types"),
         pytest.param(
+            "from jax import Array\nfrom jaxtyping import Float\n"
+            "def f(a: Float[Array, 'n_obs n_states']): ...",
+            id="jaxtyping shape",
+        ),
+        pytest.param(
             "class A:\n    def __eq__(self, other: object) -> bool: ...",
             id="object where the data model asks for it",
         ),
@@ -196,6 +205,14 @@ def test_immutable_annotations_asks_for_the_minimum_python(
     pyproject: str,
 ):
     status = _status(tmp_path, monkeypatch, pyproject=pyproject)
+    assert (status, "requires-python" in capsys.readouterr().out) == (1, True)
+
+
+def test_immutable_annotations_needs_a_pyproject(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.chdir(tmp_path)
+    status = immutable_annotations.main(["module.py"])
     assert (status, "requires-python" in capsys.readouterr().out) == (1, True)
 
 
