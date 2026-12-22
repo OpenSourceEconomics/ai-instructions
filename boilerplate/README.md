@@ -237,6 +237,7 @@ lint.extend-ignore = [
   "TC003",   # Move standard library import into a type-checking block
   "TRY003",  # Long messages outside exception class
 ]
+lint.external = [ "IMM", "PAN" ]  # codes of the annotation hooks, for `# noqa`
 lint.per-file-ignores."task_*.py" = [
   "ARG001",  # Unused function argument (pytask signatures)
 ]
@@ -264,6 +265,7 @@ rules.ineffective-final = "error"
 rules.invalid-enum-member-annotation = "error"
 rules.invalid-ignore-comment = "error"
 rules.invalid-legacy-positional-parameter = "error"
+rules.missing-type-argument = "error"
 rules.unknown-rule-in-ignore-comment = "error"
 
 [tool.pytest]
@@ -534,6 +536,24 @@ repos:
           - vulture==2.16
         pass_filenames: false
         files: \.py$|^pyproject\.toml$
+      # `object` and `Any` anywhere in an annotation. In a project with many old
+      # findings, narrow `files` to the clean folders and widen it over time.
+      - id: precise-annotations
+        name: annotations name precise types
+        entry: python .ai-instructions/hooks/precise_annotations.py
+        language: python
+        # Parses the project's code, so it must be as new as the project's Python.
+        language_version: python3.15
+        files: ^src/.*\.py$
+      # `dict`, `list`, `set` in signatures, attributes and aliases. For mappings it
+      # asks for `frozendict` if `requires-python` starts at 3.15 or later, and for
+      # `MappingProxyType` otherwise. Narrow `files` as above.
+      - id: immutable-annotations
+        name: signatures and attributes carry immutable containers
+        entry: python .ai-instructions/hooks/immutable_annotations.py
+        language: python
+        language_version: python3.15
+        files: ^src/.*\.py$
       - id: no-hardcoded-user-paths
         name: no hardcoded user-specific absolute paths
         language: pygrep
@@ -565,8 +585,9 @@ ci:
   # The hooks above that run files from the `.ai-instructions` submodule
   # fail as a missing file on pre-commit.ci, which clones without submodules.
   # `pre-push-hooks-installed` asks about the local clone and is meaningless on
-  # a runner anyway; `dead-code` runs in the GitHub Actions `run-ty` job, which
-  # checks out the submodule; the notebook check loses CI coverage and holds
+  # a runner anyway; `dead-code` and the annotation hooks run in the GitHub Actions
+  # `run-ty` job, which checks out the submodule; the notebook check loses CI
+  # coverage and holds
   # only where the submodule is present.
   skip:
     - ty
@@ -574,6 +595,8 @@ ci:
     - pre-push-hooks-installed
     - notebook-cell-source-format
     - dead-code
+    - precise-annotations
+    - immutable-annotations
 ```
 
 The `pre-push` stage needs installing once per clone — `prek install -t pre-push`
@@ -743,6 +766,12 @@ jobs:
         shell: bash -el {0}
       - name: Refuse dead internal and test code
         run: pixi run --locked -e py314 prek run dead-code --all-files
+        shell: bash -el {0}
+      - name: Refuse imprecise annotations
+        run: pixi run --locked -e py314 prek run precise-annotations --all-files
+        shell: bash -el {0}
+      - name: Refuse mutable containers in annotations
+        run: pixi run --locked -e py314 prek run immutable-annotations --all-files
         shell: bash -el {0}
 ```
 

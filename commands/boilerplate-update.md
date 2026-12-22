@@ -170,6 +170,13 @@ context. Do not reuse answers from previous runs. Each invocation is independent
      a wholesale allowlist. If most reports are functions that a decorator registers
      or a loader collects (rules, DAG nodes, CLI commands), name those decorators in
      `registering-decorators` instead of writing allow entries.
+   - **Annotation hooks**: For projects with Python code under `src/`, ensure the
+     `precise-annotations` and `immutable-annotations` hooks, their `ci.skip` entries,
+     their `run-ty` workflow steps, `lint.external = [ "IMM", "PAN" ]` in `[tool.ruff]`
+     and ty's `missing-type-argument` rule are present. `immutable-annotations` needs a
+     lower bound in `requires-python`. If a hook is new to the project, run it once and
+     report the count before proposing it; on a large first report, propose narrowing
+     `files` to the folders that are clean.
    - **codespell**: ensure the hook and a `[tool.codespell]` section exist. Standard
      econ/numerics jargon is not flagged, so an over-long `ignore-words-list` is a smell;
      German-language projects legitimately need more entries.
