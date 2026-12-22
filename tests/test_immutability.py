@@ -333,6 +333,158 @@ def test_stored_arrays(report: Report, source: str, expected: list[str]):
     assert report(immutability, ARRAYS + source) == expected
 
 
+READ_ONLY = "from typing import Annotated\nfrom beartype.vale import Is\n"
+
+
+@pytest.mark.parametrize(
+    ("aliases", "expected"),
+    [
+        pytest.param("A = np.ndarray", ["IMM002"], id="assignment"),
+        pytest.param("type A = np.ndarray", ["IMM002"], id="type statement"),
+        pytest.param(
+            "from typing import TypeAlias\nA: TypeAlias = np.ndarray",
+            ["IMM002"],
+            id="TypeAlias",
+        ),
+        pytest.param("A = NDArray[np.float64]", ["IMM002"], id="with arguments"),
+        pytest.param("type A[T] = NDArray[T]", ["IMM002"], id="generic"),
+        pytest.param("A = np.ndarray | np.floating", ["IMM002"], id="union"),
+        pytest.param("type A = 'np.ndarray'", ["IMM002"], id="in quotes"),
+        pytest.param("A = B\nB = np.ndarray", ["IMM002"], id="chain"),
+        pytest.param(
+            "type A = tuple[B, ...]\ntype B = NDArray[np.float64]",
+            ["IMM002"],
+            id="chain through a container",
+        ),
+        pytest.param(
+            "type A = tuple[np.ndarray, np.ndarray]", ["IMM002"], id="reported once"
+        ),
+        pytest.param(
+            "if CONDITION:\n    A = np.ndarray", ["IMM002"], id="in a condition"
+        ),
+        pytest.param("type A = tuple[A, ...] | np.ndarray", ["IMM002"], id="recursive"),
+        pytest.param("type A = pd.DataFrame", ["IMM003"], id="data frame"),
+        pytest.param("type A = tuple[A, ...] | int", [], id="recursive, no array"),
+        pytest.param("type A = tuple[int, ...]", [], id="no array"),
+        pytest.param("type A = Callable[[np.ndarray], np.ndarray]", [], id="function"),
+        pytest.param(
+            "type A = Annotated[NDArray[np.generic], Is[_is_read_only]]",
+            [],
+            id="read-only",
+        ),
+        pytest.param(
+            "type A[T] = Annotated[NDArray[T], Is[_is_read_only]]",
+            [],
+            id="generic read-only",
+        ),
+        pytest.param(
+            "type A = Annotated[NDArray, Is[lambda array: not array.flags.writeable]]",
+            [],
+            id="read-only by a lambda",
+        ),
+        pytest.param(
+            "type A = tuple[B, ...]\nB = Annotated[NDArray, Is[_is_read_only]] | None",
+            [],
+            id="chain to read-only",
+        ),
+        pytest.param(
+            "type A = Annotated[np.ndarray, Is[_is_sorted]]",
+            ["IMM002"],
+            id="validator that allows writing",
+        ),
+        pytest.param(
+            "def f():\n    A = np.ndarray", [], id="local variable of the same name"
+        ),
+    ],
+)
+def test_stored_arrays_behind_an_alias(
+    report: Report, aliases: str, expected: list[str]
+):
+    source = f"{ARRAYS}{READ_ONLY}{aliases}\nclass C:\n    a: A"
+    assert report(immutability, source) == expected
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        pytest.param("from project.arrays import A", id="absolute"),
+        pytest.param("from .arrays import A", id="relative"),
+        pytest.param("from ..project.arrays import A", id="relative to a parent"),
+        pytest.param("from project.arrays import B as A", id="renamed"),
+        pytest.param("from project import A", id="passed on by the package"),
+        pytest.param("from . import A", id="from the own package"),
+        pytest.param("from . import arrays\ntype A = arrays.A", id="through a module"),
+        pytest.param("import project.arrays\ntype A = project.arrays.A", id="dotted"),
+        pytest.param("from .arrays import A as B\nA = B | None", id="chain"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("definition", "expected"),
+    [
+        ("NDArray[np.float64]", ["IMM002"]),
+        ("Annotated[NDArray[np.float64], Is[_is_read_only]]", []),
+    ],
+)
+def test_stored_arrays_behind_an_imported_alias(
+    tmp_path: Path, report: Report, statement: str, definition: str, expected: list[str]
+):
+    package = tmp_path / "src/project"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("from project.arrays import A")
+    arrays = f"{ARRAYS}{READ_ONLY}type A = {definition}\ntype B = A"
+    (package / "arrays.py").write_text(arrays)
+    source = f"{statement}\nclass C:\n    a: A"
+    assert report(immutability, source) == expected
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        pytest.param("from elsewhere.arrays import A", id="other project"),
+        pytest.param("from .arrays import A", id="name the module does not define"),
+        pytest.param("from .module import A", id="import of itself"),
+        pytest.param("from ........arrays import A", id="above the project"),
+    ],
+)
+def test_imported_name_without_a_definition_passes(
+    tmp_path: Path, report: Report, statement: str
+):
+    package = tmp_path / "src/project"
+    package.mkdir(parents=True)
+    (package / "arrays.py").write_text("")
+    source = f"{statement}\nclass C:\n    a: A"
+    assert report(immutability, source) == []
+
+
+def test_script_outside_a_package_may_name_its_own_folder(report: Report):
+    source = "from . import A\nclass C:\n    a: A"
+    assert report(immutability, source, path="module.py") == []
+
+
+def test_alias_may_carry_arguments_where_it_is_used(report: Report):
+    source = "type A[T] = NDArray[T]\nclass C:\n    a: tuple[A[np.float64], ...]"
+    assert report(immutability, ARRAYS + source) == ["IMM002"]
+
+
+def test_alias_is_named_with_what_it_means(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    (tmp_path / "pyproject.toml").write_text('[project]\nrequires-python = ">=3.15"')
+    source = "import numpy as np\ntype A = np.ndarray\nclass C:\n    a: A"
+    (tmp_path / "module.py").write_text(source)
+    monkeypatch.chdir(tmp_path)
+    immutability.main(("module.py",))
+    message = "4: IMM002 attribute stores a writable NumPy array: `A` (`ndarray`)"
+    assert message in capsys.readouterr().out
+
+
+def test_container_behind_an_alias_is_reported_where_the_alias_is_defined(
+    report: Report,
+):
+    source = "type A = dict[str, int]\nclass C:\n    a: A"
+    assert report(immutability, source) == ["IMM001"]
+
+
 @pytest.mark.parametrize(
     ("decorator", "expected"),
     [

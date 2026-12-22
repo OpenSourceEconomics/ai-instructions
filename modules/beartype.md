@@ -380,8 +380,9 @@ which turns a bare `Ellipsis` back into `"..."`. New code needs no such patch.
 ## Read-only arrays
 
 NumPy has no type for a read-only array, so a project that stores arrays defines one.
-The `immutability` hook accepts it where it refuses `np.ndarray` (`IMM002`), and
-beartype checks at runtime that the array is what the name says:
+The `immutability` hook accepts it where it refuses `np.ndarray` (`IMM002`), provided
+the validator names `read_only` or `writeable`, and beartype checks at runtime that the
+array is what the name says:
 
 ```python
 from typing import Annotated

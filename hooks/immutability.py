@@ -13,7 +13,8 @@ What the types promise:
   generator returns;
 - `IMM002`: a NumPy array that is stored: in an attribute, a module variable or the
   result of a cached function. Name a read-only type and use that:
-  `type ReadOnlyArray = Annotated[NDArray[np.generic], Is[_is_read_only]]`;
+  `type ReadOnlyArray = Annotated[NDArray[np.generic], Is[_is_read_only]]`. The hook
+  knows a read-only type by `read_only` or `writeable` in its validator;
 - `IMM003`: a pandas `DataFrame` or `Series` that is stored. pandas has no read-only
   version, so exempt the line or switch the code off;
 - `IMM004`: a `@dataclass` without `frozen=True`.
@@ -57,15 +58,23 @@ Which mapping is right depends on the lower bound of `requires-python` in the pr
 or next to other constraints (`>=3.12,<4`). Other valid forms, such as `>3.14` or `>=3`,
 are not read; the hook then stops with an error.
 
-The hook sees one file at a time and goes by names. It misses a mutable type behind an
-imported alias, a change through a second name for the same object or by a method such
-as `x.sort()`, an array stored without an annotation, and changes at module level.
+The hook goes by names and sees one file at a time, except for type aliases. It reports
+a container where its alias is defined, and an array or a pandas object where a value of
+that type is stored, also if another file of the project defines the alias. Changing an
+alias can thus lead to findings in files that did not change.
+
+The hook misses an alias from outside the project or from `import *`, a `NewType` of an
+array, a container renamed by `Table = dict`, a change through a second name for the
+same object or by a method such as `x.sort()`, an array stored without an annotation,
+and changes at module level.
 
 Exempt a line with `# noqa: IMM001 - <reason>`. Switch codes off with `ignore` and
 `per-file-ignores` in `[tool.immutability]`, as for ruff.
 """
 
 import ast
+import functools
+import re
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -161,12 +170,17 @@ STORED = MappingProxyType(
         "pandas.Series": ("IMM003", "a pandas object"),
     }
 )
+READ_ONLY = re.compile(r"read_only|writeable")
+"""What the validator of a read-only type names."""
 CACHES = frozenset(
     {"functools.cache", "functools.cached_property", "functools.lru_cache"}
 )
 FROZENDICT_SINCE = (3, 15)
 CONVENTIONS = frozenset({"__all__", "__slots__"})
 """Names that Python reads as a list by convention."""
+
+type Aliases = MappingProxyType[str, ast.expr]
+"""What each name that a module binds at its top level stands for."""
 
 
 def find(tree: ast.Module, path: Path) -> Iterator[Finding]:
@@ -182,7 +196,7 @@ def find(tree: ast.Module, path: Path) -> Iterator[Finding]:
             if reports_types:
                 already.add(id(annotation.node))
             yield finding
-        yield from _stored(annotation, imports, is_input=is_input)
+        yield from _stored(annotation, imports, path, is_input=is_input)
         yield from _casts(annotation, imports)
     for node, value in _lasting_values(tree, imports):
         annotated = isinstance(node, ast.AnnAssign) and id(node.annotation) in already
@@ -235,7 +249,7 @@ def _containers(
 
 
 def _stored(
-    annotation: Annotation, imports: Imports, *, is_input: bool
+    annotation: Annotation, imports: Imports, path: Path, *, is_input: bool
 ) -> Iterator[Finding]:
     function = annotation.function
     is_cached = annotation.kind == "return" and any(
@@ -244,13 +258,80 @@ def _stored(
     )
     if not is_cached and annotation.kind not in {"attribute", "module variable"}:
         return
-    opaque = frozenset({"Callable"})
-    for line, name in named_types(annotation.node, imports, opaque=opaque):
-        if name in STORED:
-            code, what = STORED[name]
-            if not (is_input and code == "IMM002"):
-                kind = "cached return" if is_cached else annotation.kind
-                yield Finding(line, code, f"{kind} stores {what}: `{_short(name)}`")
+    kind = "cached return" if is_cached else annotation.kind
+    for line, name in named_types(annotation.node, imports, is_opaque=_holds_no_array):
+        for meaning in dict.fromkeys(_meanings(name, path)):
+            if meaning in STORED:
+                code, what = STORED[meaning]
+                source = "" if meaning == name else f" (`{_short(meaning)}`)"
+                message = f"{kind} stores {what}: `{_short(name)}`{source}"
+                if not (is_input and code == "IMM002"):
+                    yield Finding(line, code, message)
+
+
+def _meanings(
+    name: str, path: Path, seen: frozenset[tuple[str, Path]] = frozenset()
+) -> Iterator[str]:
+    """Yield the types that `name` stands for in the file at `path`.
+
+    That is `name` itself, unless the project defines it as an alias.
+    """
+    source, _, own_name = name.rpartition(".")
+    file = path if source == "builtins" else _project_file(name, path)
+    if file is None or (name, path) in seen:
+        yield name
+        return
+    seen |= {(name, path)}
+    imports, aliases = _definitions(file.read_text(encoding="utf-8"))
+    if own_name in aliases:
+        value = aliases[own_name]
+        for _, inner in named_types(value, imports, is_opaque=_holds_no_array):
+            yield from _meanings(inner, file, seen)
+    elif own_name in imports:
+        yield from _meanings(imports[own_name], file, seen)
+    else:
+        yield name
+
+
+def _project_file(name: str, path: Path) -> Path | None:
+    """Return the file of the project from which the file at `path` imports `name`."""
+    *module, _ = name.lstrip(".").split(".")
+    level = len(name) - len(name.lstrip("."))
+    for folder in path.parents[level - 1 : level] if level else path.parents:
+        target = folder / "/".join(module)
+        for file in (Path(f"{target}.py"), target / "__init__.py"):
+            if file.is_file():
+                return file
+    return None
+
+
+@functools.cache
+def _definitions(source: str) -> tuple[Imports, Aliases]:
+    """Return what the names in a module stand for: the imported and its own."""
+    tree = ast.parse(source)
+    aliases = {}
+    for node in own_nodes(tree):
+        match node:
+            case (
+                ast.TypeAlias(name=ast.Name(id=name), value=value)
+                | ast.Assign(targets=[ast.Name(id=name)], value=value)
+                | ast.AnnAssign(target=ast.Name(id=name), value=value)
+            ):
+                aliases[name] = value
+    return imported_names(tree), MappingProxyType(aliases)
+
+
+def _holds_no_array(node: ast.Subscript) -> bool:
+    """Whether the arguments of a type say nothing about writable arrays in it.
+
+    They do not for a function, nor for `Annotated[NDArray[...], Is[_is_read_only]]`.
+    """
+    head = ast.unparse(node.value).rpartition(".")[2]
+    return head == "Callable" or (
+        head == "Annotated"
+        and isinstance(node.slice, ast.Tuple)
+        and any(READ_ONLY.search(ast.unparse(item)) for item in node.slice.elts[1:])
+    )
 
 
 def _casts(annotation: Annotation, imports: Imports) -> Iterator[Finding]:
