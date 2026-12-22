@@ -271,7 +271,8 @@ rules.unknown-rule-in-ignore-comment = "error"
 [tool.pytest]
 ini_options.addopts = [ "--pdbcls=pdbp:Pdb" ]
 ini_options.filterwarnings = [ ]
-ini_options.norecursedirs = [ "docs" ]
+# Setting this drops the default, which skips hidden folders such as `.ai-instructions`.
+ini_options.norecursedirs = [ ".*", "docs" ]
 
 [tool.pytask]
 ini_options.paths = [ "./src/project_name" ]
