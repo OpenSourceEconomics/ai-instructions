@@ -136,11 +136,6 @@ def test_alias_of_anything_is_imprecise_as_well(report: Report, value: str):
     assert codes == ["PAN001" if value == "object" else "PAN002", "PAN003"]
 
 
-def test_old_alias_passes_where_python_may_lack_the_type_statement(report: Report):
-    source = "Names = tuple[str, ...]"
-    assert report(precise_annotations, source, python=">=3.11") == []
-
-
 SHAPES = ("n", "...", "3", "n+1", "n ", " n", " ...", "", "n m", "*batch", "#n")
 
 

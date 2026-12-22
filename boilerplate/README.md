@@ -190,7 +190,7 @@ keywords = [ ]
 license = { file = "LICENSE" }
 authors = [ { name = "Author Name", email = "email@example.com" } ]
 maintainers = [ { name = "Maintainer Name", email = "email@example.com" } ]
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 classifiers = [
   "Intended Audience :: Science/Research",
   "License :: OSI Approved :: MIT License",
@@ -552,6 +552,7 @@ repos:
       # `object` and `Any` in annotations, old-style type aliases and jaxtyping
       # shapes that ruff breaks (`PAN` codes). In a project with many old findings,
       # switch codes off in `[tool.precise-annotations]` and work the list down.
+      # This hook and the next refuse to run if `requires-python` allows Python < 3.12.
       - id: precise-annotations
         name: annotations name precise types
         entry: python .ai-instructions/hooks/precise_annotations.py

@@ -14,6 +14,8 @@ where `*` also matches `/`, and against the name of the file.
 body, such as a type alias, it exempts the whole statement. An exemption that names a
 code its line does not report is a finding itself, since ruff does not check the codes
 of other tools.
+
+The hooks refuse to run in a project whose `requires-python` allows Python below 3.12.
 """
 
 import ast
@@ -28,6 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PYPROJECT = Path("pyproject.toml")
+OLDEST_PYTHON = (3, 12)
+"""The first version with the `type` statement."""
 NOQA = re.compile(r"#\s*noqa:\s*(?P<codes>[A-Z]+\d+(?:[\s,]+[A-Z]+\d+)*)(?P<rest>.*)")
 
 
@@ -64,6 +68,10 @@ class Exemption:
 
 def run(paths: Iterable[str], hook: Hook, *, hint: str) -> int:
     """Print the findings in `paths`, then `hint`; return the exit status."""
+    if (minimum_python() or OLDEST_PYTHON) < OLDEST_PYTHON:
+        raise SystemExit(
+            "`requires-python` in pyproject.toml must not allow Python < 3.12"
+        )
     ignored = _ignored(hook)
     messages = []
     for path in map(Path, paths):

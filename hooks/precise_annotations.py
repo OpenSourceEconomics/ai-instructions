@@ -4,8 +4,8 @@
 - `PAN001`: `object`, except in a parameter whose type Python's data model fixes, such
   as `other` in `__eq__`;
 - `PAN002`: `Any`;
-- `PAN003`: a type alias not written as `type X = ...`, where every supported Python
-  version has that statement (3.12 and later). ruff's UP040 sees only `X: TypeAlias`;
+- `PAN003`: a type alias not written as `type X = ...`. ruff's UP040 sees only
+  `X: TypeAlias`;
 - `PAN004`: a jaxtyping shape that ruff's UP037 unquotes, or has unquoted already:
   `Float[Array, "n"]` becomes `Float[Array, n]`, which fails when it is evaluated
   (https://github.com/astral-sh/ruff/issues/12082). Start the shape with a space,
@@ -62,7 +62,6 @@ IMPRECISE = {
     "typing.Any": "PAN002",
     "typing_extensions.Any": "PAN002",
 }
-ALIAS_STATEMENT_SINCE = (3, 12)
 LAZY_ANNOTATIONS_SINCE = (3, 14)
 """From here on ruff takes quotes in annotations to be superfluous."""
 UNQUOTED = frozenset(
@@ -86,7 +85,6 @@ def find(tree: ast.Module, _path: Path) -> Iterator[Finding]:
         imports.get("annotations") == "__future__.annotations"
         or (minimum_python() or LAZY_ANNOTATIONS_SINCE) >= LAZY_ANNOTATIONS_SINCE
     )
-    has_statement = (minimum_python() or ALIAS_STATEMENT_SINCE) >= ALIAS_STATEMENT_SINCE
     for annotation in annotations(tree, imports):
         yield from _imprecise(annotation, imports)
         ruff_unquotes = are_lazy and annotation.kind in UNQUOTED
@@ -98,7 +96,7 @@ def find(tree: ast.Module, _path: Path) -> Iterator[Finding]:
             elif ruff_unquotes and _reads_as_expression(shape):
                 message = f"ruff unquotes the jaxtyping shape {text}"
                 yield Finding(shape.lineno, "PAN004", message)
-        if (alias := annotation.old_alias) is not None and has_statement:
+        if (alias := annotation.old_alias) is not None:
             target = (
                 alias.target if isinstance(alias, ast.AnnAssign) else alias.targets[0]
             )

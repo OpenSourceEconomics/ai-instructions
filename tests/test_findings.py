@@ -53,6 +53,18 @@ def test_main_works_without_a_pyproject(tmp_path: Path):
     assert precise_annotations.main(["module.py"]) == 1
 
 
+@HOOKS
+@pytest.mark.parametrize("requires", [">=3.11", ">=3.9,<4", "~=3.11.2"])
+def test_main_refuses_a_project_that_allows_python_below_3_12(
+    tmp_path: Path, hook, requires: str
+):
+    (tmp_path / "pyproject.toml").write_text(
+        f'[project]\nrequires-python = "{requires}"\n'
+    )
+    with pytest.raises(SystemExit, match="must not allow Python < 3"):
+        hook.main(["module.py"])
+
+
 @pytest.mark.parametrize(
     ("comment", "expected"),
     [
