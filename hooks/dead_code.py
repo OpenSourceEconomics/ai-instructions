@@ -44,6 +44,11 @@ instance it cannot type, a pytest hook or a pytask task, is declared as an `allo
 with its reason. An entry that no longer matches anything is itself a violation,
 so the allowlist cannot outlive the code it excuses.
 
+Every listed path has to exist, and those under `internal` and `public` have to be
+inside `consumers`; otherwise the hook stops, since it would check nothing there. A
+symlinked directory with Python files is scanned only if it is itself listed under
+`consumers` or `tests`; the hook stops at any other one inside a listed directory.
+
 Repositories that call each other's code are checked together, in the workspace that
 holds them: list the `src` and `tests` directories of all of them.
 """
@@ -69,9 +74,9 @@ class Config:
     consumers: tuple[str, ...]
     """Paths whose uses count, besides the tests."""
     internal: tuple[str, ...]
-    """Path prefixes under which every unused definition is reported."""
+    """Paths under which every unused definition is reported."""
     public: tuple[str, ...]
-    """Path prefixes under which only `_`-private unused definitions are reported."""
+    """Paths under which only `_`-private unused definitions are reported."""
     tests: tuple[str, ...]
     """The test directories."""
     registering_decorators: tuple[str, ...]
@@ -139,14 +144,26 @@ def load_config(*, path: Path) -> Config:
     table = table["dead-code"]
     _fail_if_nothing_in_scope(table=table, path=path)
     tests = table.get("tests", "tests")
-    return Config(
-        consumers=tuple(table.get("consumers", ["src"])),
-        internal=tuple(table.get("internal", [])),
-        public=tuple(table.get("public", [])),
-        tests=(tests,) if isinstance(tests, str) else tuple(tests),
+    config = Config(
+        consumers=_normalized(table.get("consumers", ["src"])),
+        internal=_normalized(table.get("internal", [])),
+        public=_normalized(table.get("public", [])),
+        tests=_normalized([tests] if isinstance(tests, str) else tests),
         registering_decorators=tuple(table.get("registering-decorators", [])),
         allow=tuple(_allow_entry(entry) for entry in table.get("allow", [])),
     )
+    _fail_if_path_missing(
+        root=path.parent,
+        paths=(
+            *config.consumers,
+            *config.internal,
+            *config.public,
+            *(config.tests if "tests" in table else ()),
+        ),
+    )
+    _fail_if_not_scanned(config)
+    _fail_if_link_not_followed(root=path.parent, config=config)
+    return config
 
 
 def check(*, root: Path, config: Config) -> list[str]:
@@ -186,7 +203,7 @@ def find_orphans(*, root: Path, config: Config) -> list[Orphan]:
     orphans.extend(
         Orphan(path=path, line=line, kind=kind, name=name, test_only=False)
         for path, line, kind, name in with_tests
-        if path.startswith(tuple(f"{tests}/" for tests in config.tests))
+        if _is_under(path=path, directories=config.tests)
     )
     return sorted(orphans, key=lambda o: (o.path, o.line))
 
@@ -207,7 +224,7 @@ def _unused(
         raise SystemExit(msg)
     return [
         (
-            Path(item.filename).resolve().relative_to(root.resolve()).as_posix(),
+            _listed_path(root=root, paths=paths, file=Path(item.filename)),
             item.first_lineno,
             item.typ,
             item.name,
@@ -241,9 +258,28 @@ def _expected_failure_blocks(filename: str) -> tuple[tuple[int, int], ...]:
 
 def _in_scope(*, path: str, name: str, config: Config) -> bool:
     """Return whether a definition unused outside the tests is reported."""
-    if path.startswith(config.internal):
+    if _is_under(path=path, directories=config.internal):
         return True
-    return path.startswith(config.public) and name.startswith("_")
+    return _is_under(path=path, directories=config.public) and name.startswith("_")
+
+
+def _is_under(*, path: str, directories: tuple[str, ...]) -> bool:
+    """Return whether `path` is one of `directories` or inside one."""
+    return any(Path(path).is_relative_to(directory) for directory in directories)
+
+
+def _listed_path(*, root: Path, paths: tuple[str, ...], file: Path) -> str:
+    """Return `file` as reached through `paths`; vulture resolves symlinks."""
+    return next(
+        (path / file.relative_to((root / path).resolve())).as_posix()
+        for path in map(Path, paths)
+        if file.is_relative_to((root / path).resolve())
+    )
+
+
+def _normalized(paths: list[str]) -> tuple[str, ...]:
+    """Write paths without a leading `./` or a trailing slash."""
+    return tuple(Path(path).as_posix() for path in paths)
 
 
 def _allow_entry(entry: dict[str, str]) -> AllowEntry:
@@ -260,6 +296,49 @@ def _fail_if_nothing_in_scope(*, table: dict, path: Path) -> None:
         msg = (
             f"[tool.dead-code] in {path} sets neither `internal` nor `public`, so "
             "no source definition would ever be reported."
+        )
+        raise SystemExit(msg)
+
+
+def _fail_if_path_missing(*, root: Path, paths: tuple[str, ...]) -> None:
+    """Refuse a listed path that does not exist."""
+    if missing := sorted({p for p in paths if not (root / p).exists()}):
+        msg = f"[tool.dead-code] lists paths that do not exist: {', '.join(missing)}."
+        raise SystemExit(msg)
+
+
+def _fail_if_not_scanned(config: Config) -> None:
+    """Refuse an `internal` or `public` path outside `consumers`."""
+    if outside := [
+        path
+        for path in (*config.internal, *config.public)
+        if not _is_under(path=path, directories=config.consumers)
+    ]:
+        msg = (
+            "[tool.dead-code] checks only code inside `consumers`; add there: "
+            f"{', '.join(outside)}."
+        )
+        raise SystemExit(msg)
+
+
+def _fail_if_link_not_followed(*, root: Path, config: Config) -> None:
+    """Refuse a symlinked directory with Python files that vulture would skip."""
+    listed = (*config.consumers, *config.tests)
+    scanned = [(root / path).resolve() for path in listed]
+    if skipped := sorted(
+        {
+            entry.relative_to(root).as_posix()
+            for path in listed
+            for entry in (root / path).rglob("*")
+            if entry.is_symlink()
+            and entry.is_dir()
+            and any(entry.glob("*.py"))
+            and not any(entry.resolve().is_relative_to(base) for base in scanned)
+        }
+    ):
+        msg = (
+            "vulture does not follow symlinks inside a directory; list these under "
+            f"`consumers` or `tests`: {', '.join(skipped)}."
         )
         raise SystemExit(msg)
 

@@ -629,6 +629,10 @@ them. It reports every function, method, property or class under
 outside the tests uses: code whose only callers are tests counts as dead, and either
 moves into the test suite or goes. Unused test helpers are reported too.
 
+The hook stops if a listed path does not exist, if a path under `internal` or `public`
+is not inside `consumers`, or if a listed directory contains a symlinked package that is
+not listed itself; in each case it would skip that code without saying so.
+
 A function that a decorator hands to a registry, a loader or a DAG is never called by
 name. List such decorators under `registering-decorators` (globs, written as vulture
 writes them: `@` plus the dotted name); whatever carries one counts as used:

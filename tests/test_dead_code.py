@@ -221,12 +221,72 @@ def test_main_stops_when_it_cannot_judge(run: Run, more: dict[str, str], message
             "neither `internal` nor `public`",
             id="nothing in scope",
         ),
+        pytest.param(
+            '[tool.dead-code]\nconsumers = ["scr"]\ninternal = ["scr"]\n',
+            "do not exist: scr",
+            id="misspelled path",
+        ),
+        pytest.param(
+            '[tool.dead-code]\nconsumers = ["src"]\ninternal = ["src"]\n'
+            'tests = "test"\n',
+            "do not exist: test",
+            id="misspelled test directory",
+        ),
+        pytest.param(
+            '[tool.dead-code]\nconsumers = ["src"]\ninternal = ["src", "tools"]\n',
+            "inside `consumers`; add there: tools",
+            id="checked path outside the consumers",
+        ),
     ],
 )
 def test_main_stops_on_unusable_configuration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str, message: str
 ):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "tools").mkdir()
     (tmp_path / "pyproject.toml").write_text(config)
     monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit, match=message):
         dead_code.main()
+
+
+@pytest.fixture
+def linked_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A project whose `src/linked` is a symlink to a package outside it."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "core.py").write_text(LEFTOVER)
+    project = tmp_path / "project"
+    (project / "src").mkdir(parents=True)
+    (project / "src/linked").symlink_to(outside)
+    monkeypatch.chdir(project)
+    return project
+
+
+def test_listed_symlink_out_of_the_repository_is_checked(
+    linked_project: Path, capsys: pytest.CaptureFixture[str]
+):
+    (linked_project / "pyproject.toml").write_text(
+        '[tool.dead-code]\nconsumers = ["src", "src/linked"]\ninternal = ["src"]\n'
+    )
+    assert dead_code.main() == 1
+    assert "src/linked/core.py:3: unused function 'leftover'" in capsys.readouterr().out
+
+
+def test_main_stops_at_a_symlink_it_would_skip(linked_project: Path):
+    (linked_project / "pyproject.toml").write_text(
+        '[tool.dead-code]\nconsumers = ["src"]\ninternal = ["src"]\n'
+    )
+    with pytest.raises(SystemExit, match=r"does not follow symlinks.*src/linked"):
+        dead_code.main()
+
+
+def test_trailing_slash_on_the_test_directory_changes_nothing(run: Run):
+    status, out = run(
+        {
+            "pyproject.toml": 'tests = "tests/"\n',
+            "tests/test_api.py": "\n\ndef helper():\n    pass\n",
+        }
+    )
+    assert status == 1
+    assert "unused function 'helper'" in out
