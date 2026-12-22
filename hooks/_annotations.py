@@ -8,7 +8,7 @@ the builtin.
 import ast
 import builtins
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -233,9 +233,9 @@ def imported_names(tree: ast.Module) -> Imports:
     names = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
-            module = "." * node.level + (node.module or "")
+            module = "." * node.level + (f"{node.module}." if node.module else "")
             for alias in node.names:
-                names[alias.asname or alias.name] = f"{module}.{alias.name}"
+                names[alias.asname or alias.name] = f"{module}{alias.name}"
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.asname:
@@ -247,22 +247,25 @@ def imported_names(tree: ast.Module) -> Imports:
 
 
 def named_types(
-    node: ast.expr, imports: Imports, *, opaque: frozenset[str] = frozenset()
+    node: ast.expr,
+    imports: Imports,
+    *,
+    is_opaque: Callable[[ast.Subscript], bool] = lambda _: False,
 ) -> Iterator[tuple[int, str]]:
     """Yield the line and full name of every type that `node` names.
 
-    The arguments of the types in `opaque`, such as `Callable`, are left out.
+    The arguments of a type for which `is_opaque` holds are left out.
     """
     if isinstance(node, ast.Name | ast.Attribute):
         yield node.lineno, full_name(node, imports)
     elif (inner := unquoted(node)) is not node:
-        yield from named_types(inner, imports, opaque=opaque)
+        yield from named_types(inner, imports, is_opaque=is_opaque)
     elif isinstance(node, ast.Subscript):
-        yield from _named_in_subscript(node, imports, opaque)
+        yield from _named_in_subscript(node, imports, is_opaque)
     else:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.expr):
-                yield from named_types(child, imports, opaque=opaque)
+                yield from named_types(child, imports, is_opaque=is_opaque)
 
 
 def full_name(node: ast.expr, imports: Imports) -> str:
@@ -275,7 +278,7 @@ def full_name(node: ast.expr, imports: Imports) -> str:
 
 
 def _named_in_subscript(
-    node: ast.Subscript, imports: Imports, opaque: frozenset[str]
+    node: ast.Subscript, imports: Imports, is_opaque: Callable[[ast.Subscript], bool]
 ) -> Iterator[tuple[int, str]]:
     """Yield the types in `Head[...]`, leaving out arguments that are no types."""
     name = full_name(node.value, imports)
@@ -285,12 +288,12 @@ def _named_in_subscript(
     if head == "Annotated" and _is_refined_object(arguments, imports):
         return
     yield from named_types(node.value, imports)
-    if head in {"Literal", "type", "Type"} | opaque:
+    if head in {"Literal", "type", "Type"} or is_opaque(node):
         return  # values, or a class rather than its instances
     if head == "Annotated" or name.startswith("jaxtyping."):
         arguments = arguments[:1]  # then come metadata or a shape
     for argument in arguments:
-        yield from named_types(argument, imports, opaque=opaque)
+        yield from named_types(argument, imports, is_opaque=is_opaque)
 
 
 def _is_refined_object(arguments: tuple[ast.expr, ...], imports: Imports) -> bool:
