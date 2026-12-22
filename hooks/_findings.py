@@ -1,0 +1,164 @@
+"""Settings, exemptions and output that the hooks on Python code share.
+
+A hook reports codes such as `PAN001`. Its table in the project's `pyproject.toml` can
+switch codes off, with the names and the meaning that ruff gives them:
+
+    [tool.precise-annotations]
+    ignore = [ "PAN003" ]
+    per-file-ignores."src/project/old/*" = [ "PAN" ]
+
+An entry is a code or the start of one. A pattern is matched against the whole path,
+where `*` also matches `/`, and against the name of the file.
+
+`# noqa: PAN001 - <reason>` exempts one line. An exemption that names a code its line
+does not report is a finding itself, since ruff does not check the codes of other tools.
+"""
+
+import ast
+import fnmatch
+import io
+import re
+import tokenize
+import tomllib
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from pathlib import Path
+
+PYPROJECT = Path("pyproject.toml")
+NOQA = re.compile(r"#\s*noqa:\s*(?P<codes>[A-Z]+\d+(?:[\s,]+[A-Z]+\d+)*)(?P<rest>.*)")
+
+
+@dataclass(frozen=True)
+class Finding:
+    """One line that breaks a rule."""
+
+    line: int
+    code: str
+    message: str
+
+
+@dataclass(frozen=True)
+class Hook:
+    """What sets one hook apart from the others."""
+
+    table: str
+    """The name of its table under `tool` in `pyproject.toml`."""
+    codes: tuple[str, ...]
+    """The codes it reports."""
+    outdated: str
+    """The code for an exemption that exempts nothing."""
+    find: Callable[[ast.Module], Iterable[Finding]]
+    """Returns the findings in a module, before any exemption."""
+
+
+@dataclass(frozen=True)
+class Exemption:
+    """One `# noqa` comment."""
+
+    codes: frozenset[str]
+    has_reason: bool
+
+
+def run(paths: Iterable[str], hook: Hook, *, hint: str) -> int:
+    """Print the findings in `paths`, then `hint`; return the exit status."""
+    ignored = _ignored(hook)
+    messages = []
+    for path in map(Path, paths):
+        try:
+            found = check(path, hook)
+        except (SyntaxError, UnicodeDecodeError) as error:
+            messages.append(f"{path}: could not parse: {error}")
+            continue
+        messages += [
+            f"{path}:{finding.line}: {finding.code} {finding.message}"
+            for finding in found
+            if not _is_ignored(path, finding.code, ignored)
+        ]
+    if messages:
+        print(*messages, f"\n{len(messages)} finding(s). {hint}", sep="\n")
+    return 1 if messages else 0
+
+
+def check(path: Path, hook: Hook) -> tuple[Finding, ...]:
+    """Return what `hook` finds in `path` and no comment exempts, in line order."""
+    source = path.read_text(encoding="utf-8")
+    found = tuple(hook.find(ast.parse(source)))
+    exemptions = _exemptions(source)
+    kept = [
+        finding
+        for finding in found
+        if (exemption := exemptions.get(finding.line)) is None
+        or finding.code not in exemption.codes
+        or not exemption.has_reason
+    ]
+    reported = {(finding.line, finding.code) for finding in found}
+    family = hook.outdated.rstrip("0123456789")
+    kept += [
+        Finding(line, hook.outdated, f"`noqa` names {code}, not reported here")
+        for line, exemption in exemptions.items()
+        for code in sorted(exemption.codes)
+        if code.startswith(family) and (line, code) not in reported
+    ]
+    return tuple(sorted(kept, key=lambda finding: (finding.line, finding.code)))
+
+
+def settings(table: str) -> dict:
+    """Return `[tool.<table>]` of the project, empty if there is none."""
+    return _pyproject().get("tool", {}).get(table, {})
+
+
+def minimum_python() -> tuple[int, int] | None:
+    """Return the lower bound of `requires-python`, or None if it cannot be read."""
+    bound = re.search(
+        r"(?:>=|~=|==)\s*(\d+)\.(\d+)",
+        _pyproject().get("project", {}).get("requires-python", ""),
+    )
+    return (int(bound[1]), int(bound[2])) if bound else None
+
+
+def _pyproject() -> dict:
+    if not PYPROJECT.is_file():
+        return {}
+    return tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+
+
+def _exemptions(source: str) -> dict[int, Exemption]:
+    """Return the `# noqa` comments that name codes, by line."""
+    exemptions = {}
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type == tokenize.COMMENT and (noqa := NOQA.search(token.string)):
+            exemptions[token.start[0]] = Exemption(
+                codes=frozenset(re.findall(r"[A-Z]+\d+", noqa["codes"])),
+                has_reason=re.match(r"\s+-\s+\S", noqa["rest"]) is not None,
+            )
+    return exemptions
+
+
+def _ignored(hook: Hook) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Return each pattern in the settings with the codes it switches off."""
+    table = settings(hook.table)
+    ignored = (
+        ("*", tuple(table.get("ignore", ()))),
+        *(
+            (pattern, tuple(codes))
+            for pattern, codes in table.get("per-file-ignores", {}).items()
+        ),
+    )
+    for _, codes in ignored:
+        for entry in codes:
+            if not any(code.startswith(entry) for code in hook.codes):
+                raise SystemExit(f"[tool.{hook.table}] ignores unknown code {entry!r}")
+    return ignored
+
+
+def _is_ignored(
+    path: Path, code: str, ignored: tuple[tuple[str, tuple[str, ...]], ...]
+) -> bool:
+    return any(
+        code.startswith(codes)
+        and (
+            fnmatch.fnmatchcase(path.as_posix(), pattern)
+            or fnmatch.fnmatchcase(path.name, pattern)
+        )
+        for pattern, codes in ignored
+    )

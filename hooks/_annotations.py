@@ -1,15 +1,14 @@
 """Find the annotations of a module and the types they name.
 
-Shared by the annotation hooks. The analysis is syntactic: a name counts as the type
+Shared by the hooks on annotations. The analysis is syntactic: a name counts as the type
 it is imported as at any level of the file, and a name that is not imported counts as
-the builtin. The target type of a `cast` is not an annotation and is not checked.
+the builtin.
 """
 
 import ast
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
-from pathlib import Path
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -22,93 +21,70 @@ class Annotation:
     """The annotation."""
     kind: str
     """`parameter`, `return`, `attribute`, `module variable`, `local variable`,
-    `type alias` or `type parameter`."""
+    `type alias`, `type parameter`, `class base` or `cast`."""
     function: str = ""
     """The function whose parameter or return this is."""
+    old_alias: ast.Assign | ast.AnnAssign | None = None
+    """The statement, if this defines a type alias without the `type` keyword."""
 
 
-@dataclass(frozen=True)
-class Violation:
-    """One annotation that names a refused type."""
-
-    path: Path
-    line: int
-    code: str
-    message: str
-
-    def __str__(self) -> str:
-        """Return the finding as one line of hook output."""
-        return f"{self.path}:{self.line}: {self.code} {self.message}"
-
-
-def find_violations(
-    path: Path, check: Callable[[Annotation, str], tuple[str, str] | None]
-) -> list[Violation]:
-    """Return what `check` refuses in `path`.
-
-    `check` gets an annotation and the full name of one type in it, such as
-    `builtins.dict` or `typing.Any`, and returns a code and a message to refuse it.
-    A line ending in `# noqa: <code> - <reason>` is exempt.
-    """
-    source = path.read_text(encoding="utf-8")
-    lines = source.splitlines()
-    tree = ast.parse(source)
-    imports = _imports(tree)
-    violations = []
-    for annotation in _annotations(tree):
-        for line, name in _types(annotation.node, imports):
-            refused = check(annotation, name)
-            if refused is None:
-                continue
-            code, message = refused
-            if not re.search(
-                rf"#\s*noqa:[^#]*\b{code}\b[^#]*\s-\s+\S", lines[line - 1]
-            ):
-                violations.append(Violation(path, line, code, message))
-    return sorted(violations, key=lambda violation: violation.line)
-
-
-def report(
-    paths: list[str], find: Callable[[Path], list[Violation]], *, hint: str
-) -> int:
-    """Print the findings in `paths`, then `hint`; return the exit status."""
-    messages = []
-    for path in map(Path, paths):
-        try:
-            messages += map(str, find(path))
-        except (SyntaxError, UnicodeDecodeError) as error:
-            messages.append(f"{path}: could not parse: {error}")
-    if messages:
-        print(*messages, f"\n{len(messages)} finding(s). {hint}", sep="\n")
-    return 1 if messages else 0
-
-
-def _annotations(tree: ast.Module) -> Iterator[Annotation]:
+def annotations(tree: ast.Module, imports: dict[str, str]) -> Iterator[Annotation]:
     """Yield every annotation in `tree`."""
     pending: list[tuple[ast.AST, str]] = [(tree, "module variable")]
     while pending:
         node, scope = pending.pop()
+        yield from _annotations_of(node, scope, imports)
         if isinstance(node, _FUNCTIONS):
-            yield from _signature(node)
             scope = "local variable"
         elif isinstance(node, ast.ClassDef):
             scope = "attribute"
-        elif isinstance(node, ast.AnnAssign):
-            head = _full_name(node.annotation, {}).rpartition(".")[2]
-            if head == "TypeAlias" and node.value is not None:
-                yield Annotation(node.value, "type alias")
-            else:
-                is_attribute = isinstance(node.target, ast.Attribute)
-                kind = "attribute" if is_attribute else scope
-                yield Annotation(node.annotation, kind)
-        elif isinstance(node, ast.Assign) and scope == "module variable":
-            if _is_alias(node):
-                yield Annotation(node.value, "type alias")
-        elif isinstance(node, ast.TypeAlias):
-            yield Annotation(node.value, "type alias")
-        elif isinstance(node, ast.TypeVar) and node.bound is not None:
-            yield Annotation(node.bound, "type parameter")
         pending += [(child, scope) for child in ast.iter_child_nodes(node)]
+
+
+def _annotations_of(
+    node: ast.AST, scope: str, imports: dict[str, str]
+) -> Iterator[Annotation]:
+    """Yield the annotations of `node` itself, not of what it contains."""
+    match node:
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            yield from _signature(node)
+        case ast.ClassDef():
+            types = (ast.Name, ast.Attribute, ast.Subscript)
+            bases = (base for base in node.bases if isinstance(base, types))
+            yield from (Annotation(base, "class base") for base in bases)
+        case ast.AnnAssign():
+            yield _variable(node, scope)
+        case ast.Assign() if scope == "module variable" and _is_alias(node):
+            yield Annotation(node.value, "type alias", old_alias=node)
+        case ast.TypeAlias():
+            yield Annotation(node.value, "type alias")
+        case ast.TypeVar() | ast.ParamSpec() | ast.TypeVarTuple():
+            parts = (getattr(node, "bound", None), node.default_value)
+            yield from (Annotation(part, "type parameter") for part in parts if part)
+        case ast.Call():
+            yield from _call(node, imports)
+
+
+def _variable(node: ast.AnnAssign, scope: str) -> Annotation:
+    """Return the annotation of an annotated variable, attribute or alias."""
+    head = full_name(node.annotation, {}).rpartition(".")[2]
+    if head == "TypeAlias" and node.value is not None:
+        return Annotation(node.value, "type alias", old_alias=node)
+    is_attribute = isinstance(node.target, ast.Attribute)
+    return Annotation(node.annotation, "attribute" if is_attribute else scope)
+
+
+def _call(node: ast.Call, imports: dict[str, str]) -> Iterator[Annotation]:
+    """Yield the types that a call of `cast` or `TypeVar` names."""
+    function = full_name(node.func, imports)
+    if function in {"typing.cast", "typing_extensions.cast"} and node.args:
+        yield Annotation(node.args[0], "cast")
+    elif function in {"typing.TypeVar", "typing_extensions.TypeVar"}:
+        for part in node.args[1:]:
+            yield Annotation(part, "type parameter")
+        for keyword in node.keywords:
+            if keyword.arg in {"bound", "default"}:
+                yield Annotation(keyword.value, "type parameter")
 
 
 def _is_alias(node: ast.Assign) -> bool:
@@ -117,7 +93,13 @@ def _is_alias(node: ast.Assign) -> bool:
     return (
         isinstance(target, ast.Name)
         and re.fullmatch(r"_*[A-Z]\w*[a-z]\w*", target.id) is not None
-        and isinstance(node.value, ast.Subscript | ast.BinOp)
+        and (
+            isinstance(node.value, ast.Subscript)
+            or (
+                isinstance(node.value, ast.BinOp)
+                and isinstance(node.value.op, ast.BitOr)
+            )
+        )
     )
 
 
@@ -137,7 +119,7 @@ def _signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[Annotat
         yield Annotation(node.returns, "return", node.name)
 
 
-def _imports(tree: ast.Module) -> dict[str, str]:
+def imported_names(tree: ast.Module) -> dict[str, str]:
     """Map each imported name to the full name of what it binds."""
     names = {}
     for node in ast.walk(tree):
@@ -155,37 +137,37 @@ def _imports(tree: ast.Module) -> dict[str, str]:
     return names
 
 
-def _types(node: ast.expr, imports: dict[str, str]) -> Iterator[tuple[int, str]]:
+def named_types(node: ast.expr, imports: dict[str, str]) -> Iterator[tuple[int, str]]:
     """Yield the line and full name of every type that `node` names."""
     if isinstance(node, ast.Name | ast.Attribute):
-        yield node.lineno, _full_name(node, imports)
+        yield node.lineno, full_name(node, imports)
     elif isinstance(node, ast.Constant) and isinstance(node.value, str):
         try:
             inner = ast.parse(node.value.strip(), mode="eval").body
         except SyntaxError:
             return  # a jaxtyping shape such as "n_obs n_states"
-        for _, name in _types(inner, imports):
+        for _, name in named_types(inner, imports):
             yield node.lineno, name
     elif isinstance(node, ast.Subscript):
-        yield from _types(node.value, imports)
-        head = _full_name(node.value, imports).rpartition(".")[2]
+        yield from named_types(node.value, imports)
+        head = full_name(node.value, imports).rpartition(".")[2]
         arguments = (
             node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
         )
         if head in {"Literal", "type", "Type"}:
             return  # values, or a class rather than its instances
         for argument in arguments[:1] if head == "Annotated" else arguments:
-            yield from _types(argument, imports)
+            yield from named_types(argument, imports)
     else:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.expr):
-                yield from _types(child, imports)
+                yield from named_types(child, imports)
 
 
-def _full_name(node: ast.expr, imports: dict[str, str]) -> str:
+def full_name(node: ast.expr, imports: dict[str, str]) -> str:
     """Return the dotted name `node` spells, with its first part resolved."""
     if isinstance(node, ast.Attribute):
-        return f"{_full_name(node.value, imports)}.{node.attr}"
+        return f"{full_name(node.value, imports)}.{node.attr}"
     if isinstance(node, ast.Name):
         return imports.get(node.id, f"builtins.{node.id}")
     return ""

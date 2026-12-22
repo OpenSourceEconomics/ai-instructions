@@ -18,17 +18,17 @@ the hook then stops with an error.
 Local variables may be mutable. Abstract types such as `Mapping` and `Sequence` pass,
 since they offer no way to change the value.
 
-Exempt a line with `# noqa: IMM001 - <reason>`.
+Exempt a line with `# noqa: IMM001 - <reason>`; `IMM010` reports such a comment where
+the line has no finding. Switch codes off with `ignore` and `per-file-ignores` in
+`[tool.immutable-annotations]`, as for ruff.
 """
 
-import functools
-import re
+import ast
 import sys
-import tomllib
-from pathlib import Path
+from collections.abc import Iterator
 
-from _annotations import Annotation, Violation, report
-from _annotations import find_violations as find
+from _annotations import annotations, imported_names, named_types
+from _findings import Finding, Hook, minimum_python, run
 
 MUTABLE = frozenset(
     {
@@ -59,54 +59,45 @@ MUTABLE = frozenset(
 
 PROXY = "types.MappingProxyType"
 FROZENDICT_SINCE = (3, 15)
-PYPROJECT = Path("pyproject.toml")
 
 
-def find_violations(path: Path, *, has_frozendict: bool = True) -> list[Violation]:
-    """Return the annotations in `path` that name a mutable container.
-
-    `has_frozendict`: whether every supported Python version has `frozendict`, so that
-    `MappingProxyType` is refused as well.
-    """
+def find(tree: ast.Module) -> Iterator[Finding]:
+    """Yield the findings in `tree`, before any exemption."""
+    has_frozendict = (minimum_python() or FROZENDICT_SINCE) >= FROZENDICT_SINCE
     refused = MUTABLE | {PROXY} if has_frozendict else MUTABLE
-    return find(path, functools.partial(_check, refused=refused))
+    imports = imported_names(tree)
+    for annotation in annotations(tree, imports):
+        if annotation.kind in {"local variable", "class base", "cast"}:
+            continue
+        for line, name in named_types(annotation.node, imports):
+            if name in refused:
+                short = name.rpartition(".")[2]
+                message = f"{annotation.kind} names a mutable container: `{short}`"
+                yield Finding(line, "IMM001", message)
 
 
-def _check(
-    annotation: Annotation, name: str, *, refused: frozenset[str]
-) -> tuple[str, str] | None:
-    if annotation.kind == "local variable" or name not in refused:
-        return None
-    short = name.rpartition(".")[2]
-    return "IMM001", f"{annotation.kind} names a mutable container: `{short}`"
-
-
-def _minimum_python(pyproject: Path) -> tuple[int, int] | None:
-    """Return the lower bound of `requires-python`, or None if it cannot be read."""
-    if not pyproject.is_file():
-        return None
-    project = tomllib.loads(pyproject.read_text(encoding="utf-8")).get("project", {})
-    bound = re.search(
-        r"(?:>=|~=|==)\s*(\d+)\.(\d+)", project.get("requires-python", "")
-    )
-    return (int(bound[1]), int(bound[2])) if bound else None
+HOOK = Hook(
+    table="immutable-annotations",
+    codes=("IMM001", "IMM010"),
+    outdated="IMM010",
+    find=find,
+)
 
 
 def main(paths: list[str]) -> int:
     """Check every file in `paths`; return 1 if anything was found."""
-    minimum = _minimum_python(PYPROJECT)
+    minimum = minimum_python()
     if minimum is None:
         print(
-            f"{PYPROJECT} needs a `requires-python` with a lower bound written as "
+            "pyproject.toml needs a `requires-python` with a lower bound written as "
             "`>=3.14`, `~=3.14` or `==3.14.*`: it decides between `frozendict` (3.15 "
             "and later) and `MappingProxyType`."
         )
         return 1
-    has_frozendict = minimum >= FROZENDICT_SINCE
-    mapping = "frozendict" if has_frozendict else "MappingProxyType"
-    return report(
+    mapping = "frozendict" if minimum >= FROZENDICT_SINCE else "MappingProxyType"
+    return run(
         paths,
-        functools.partial(find_violations, has_frozendict=has_frozendict),
+        HOOK,
         hint=f"Use `tuple`, `frozenset` or `{mapping}`, or end the line with "
         "`# noqa: IMM001 - <reason>`.",
     )
