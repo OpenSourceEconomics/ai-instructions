@@ -47,8 +47,8 @@ class Hook:
     """The codes it reports."""
     outdated: str
     """The code for an exemption that exempts nothing."""
-    find: Callable[[ast.Module], Iterable[Finding]]
-    """Returns the findings in a module, before any exemption."""
+    find: Callable[[ast.Module, Path], Iterable[Finding]]
+    """Returns the findings in the module at a path, before any exemption."""
 
 
 @dataclass(frozen=True)
@@ -82,7 +82,7 @@ def run(paths: Iterable[str], hook: Hook, *, hint: str) -> int:
 def check(path: Path, hook: Hook) -> tuple[Finding, ...]:
     """Return what `hook` finds in `path` and no comment exempts, in line order."""
     source = path.read_text(encoding="utf-8")
-    found = tuple(hook.find(ast.parse(source)))
+    found = tuple(hook.find(ast.parse(source), path))
     exemptions = _exemptions(source)
     kept = [
         finding
@@ -155,10 +155,12 @@ def _is_ignored(
     path: Path, code: str, ignored: tuple[tuple[str, tuple[str, ...]], ...]
 ) -> bool:
     return any(
-        code.startswith(codes)
-        and (
-            fnmatch.fnmatchcase(path.as_posix(), pattern)
-            or fnmatch.fnmatchcase(path.name, pattern)
-        )
-        for pattern, codes in ignored
+        code.startswith(codes) and matches(path, pattern) for pattern, codes in ignored
+    )
+
+
+def matches(path: Path, pattern: str) -> bool:
+    """Whether `pattern` from the settings means `path`."""
+    return fnmatch.fnmatchcase(path.as_posix(), pattern) or fnmatch.fnmatchcase(
+        path.name, pattern
     )

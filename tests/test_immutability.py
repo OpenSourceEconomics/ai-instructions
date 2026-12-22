@@ -1,0 +1,533 @@
+from pathlib import Path
+
+import immutability
+import pytest
+from conftest import Report
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("def f(a: dict[str, int]): ...", id="parameter"),
+        pytest.param("def f(*, a: list[int]): ...", id="keyword-only parameter"),
+        pytest.param("def f(*args: set[int]): ...", id="star argument"),
+        pytest.param("def f() -> dict[str, int]: ...", id="return"),
+        pytest.param("class A:\n    a: list[int]", id="class attribute"),
+        pytest.param(
+            "class A:\n    def __init__(self):\n        self.a: list[int] = []",
+            id="instance attribute",
+        ),
+        pytest.param("A: dict[str, int] = {}", id="module variable"),
+        pytest.param("type A = dict[str, int]", id="type alias"),
+        pytest.param(
+            "from typing import TypeAlias\nA: TypeAlias = dict[str, int]",
+            id="alias with TypeAlias",
+        ),
+        pytest.param("Names = list[str]", id="alias by assignment"),
+        pytest.param("Names = tuple[str, ...] | list[str]", id="alias of a union"),
+        pytest.param("def f[T: list[int]](a: T): ...", id="type parameter bound"),
+        pytest.param(
+            "from collections.abc import Mapping\ndef f(a: Mapping[str, int]): ...",
+            id="abstract container",
+        ),
+        pytest.param(
+            "from collections.abc import Iterable\ndef f(a: Iterable[int]): ...",
+            id="iterable parameter",
+        ),
+        pytest.param(
+            "from collections.abc import Iterable\n"
+            "def f() -> tuple[Iterable[int], ...]: ...",
+            id="iterable inside a return",
+        ),
+        pytest.param("import weakref\nA: weakref.WeakSet[int]", id="weak container"),
+        pytest.param("class A(dict[str, int]): ...", id="subclass of a dict"),
+        pytest.param(
+            "from typing import TypedDict\nclass A(TypedDict):\n    a: list[int]",
+            id="TypedDict, reported once",
+        ),
+        pytest.param(
+            "from typing import TypedDict\nclass A(TypedDict): ...\n"
+            "class B(A):\n    b: list[int]",
+            id="fields of a derived TypedDict",
+        ),
+        pytest.param(
+            "from typing import NewType\nA = NewType('A', list[int])", id="NewType"
+        ),
+        pytest.param("class A:\n    a: dict[str, int] = {}", id="annotation and value"),
+        pytest.param("A: dict[str, int] = {}", id="variable, annotation and value"),
+        pytest.param("def f[T = list[int]](a: T): ...", id="type parameter default"),
+        pytest.param("def f(a: tuple[list[int], ...]): ...", id="nested"),
+        pytest.param("def f(a: int | list[int]): ...", id="union"),
+        pytest.param("def f(a: 'list[int]'): ...", id="string annotation"),
+        pytest.param(
+            "from types import MappingProxyType\n"
+            "def f(a: MappingProxyType[str, int]): ...",
+            id="mapping proxy",
+        ),
+        pytest.param(
+            "import types\ndef f(a: types.MappingProxyType[str, int]): ...",
+            id="through the module",
+        ),
+        pytest.param(
+            "import collections.abc\nA: collections.abc.MutableSequence[int]",
+            id="through a submodule",
+        ),
+        pytest.param(
+            "from collections import deque as queue\ndef f(a: queue[int]): ...",
+            id="renamed import",
+        ),
+        pytest.param(
+            "def f():\n    def g(a: list[int]): ...",
+            id="signature of a nested function",
+        ),
+    ],
+)
+def test_immutability_reports_mutable_container(report: Report, source: str):
+    assert report(immutability, source) == ["IMM001"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(
+            "def f(a: frozendict[str, int], b: frozenset[int]) -> tuple[int, ...]: ...",
+            id="immutable containers",
+        ),
+        pytest.param(
+            "from collections.abc import Iterable\ndef f() -> Iterable[int]: ...",
+            id="return type of a generator",
+        ),
+        pytest.param(
+            "from collections.abc import Iterable\ndef f() -> 'Iterable[int]': ...",
+            id="the same in quotes",
+        ),
+        pytest.param(
+            "from collections.abc import Mapping\nclass A(Mapping[str, int]): ...",
+            id="class that implements a read-only mapping",
+        ),
+        pytest.param(
+            "from typing import cast\ndef f(a):\n    return cast('list[int]', a)",
+            id="cast to a mutable container",
+        ),
+        pytest.param("def f():\n    a: list[int] = []", id="local variable"),
+        pytest.param("def f(a: type[dict]): ...", id="the class itself"),
+        pytest.param("FIRST = list[0]\nfirst = list[0]", id="subscripted value"),
+        pytest.param(
+            "from typing import Literal\ndef f(a: Literal['list']): ...", id="literal"
+        ),
+        pytest.param(
+            "from project import deque\ndef f(a: deque): ...", id="same name elsewhere"
+        ),
+        pytest.param(
+            "def f(a: list[int]): ...  # noqa: IMM001 - the caller fills it",
+            id="exception with a reason",
+        ),
+    ],
+)
+def test_immutability_accepts(report: Report, source: str):
+    assert report(immutability, source) == []
+
+
+PROXY = "from types import MappingProxyType\nA: MappingProxyType[str, int]\n"
+
+
+def _status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, pyproject: str) -> int:
+    """The hook's exit status for a module with a `MappingProxyType`."""
+    (tmp_path / "pyproject.toml").write_text(pyproject)
+    (tmp_path / "module.py").write_text(PROXY)
+    monkeypatch.chdir(tmp_path)
+    return immutability.main(["module.py"])
+
+
+@pytest.mark.parametrize(
+    ("requires", "expected"),
+    [
+        (">=3.12", 0),
+        (">=3.14,<3.15", 0),
+        ("<3.16,>=3.14", 0),
+        ("~=3.14.0", 0),
+        ("==3.14.*", 0),
+        (">=3.15", 1),
+        ("==3.15.*", 1),
+        (">= 3.16", 1),
+    ],
+)
+def test_mapping_proxy_is_refused_once_every_supported_python_has_frozendict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requires: str, expected: int
+):
+    pyproject = f'[project]\nrequires-python = "{requires}"\n'
+    assert _status(tmp_path, monkeypatch, pyproject=pyproject) == expected
+
+
+@pytest.mark.parametrize(
+    "pyproject",
+    [
+        pytest.param("", id="no project table"),
+        pytest.param("[project]\n", id="no requires-python"),
+        pytest.param('[project]\nrequires-python = "<3.15"\n', id="no lower bound"),
+        pytest.param('[project]\nrequires-python = ">3.14"\n', id="unread: above"),
+        pytest.param('[project]\nrequires-python = ">=3"\n', id="unread: major only"),
+    ],
+)
+def test_immutability_asks_for_the_minimum_python(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    pyproject: str,
+):
+    status = _status(tmp_path, monkeypatch, pyproject=pyproject)
+    assert (status, "`>=3.14`" in capsys.readouterr().out) == (1, True)
+
+
+def test_immutability_needs_a_pyproject(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.chdir(tmp_path)
+    status = immutability.main(["module.py"])
+    assert (status, "`>=3.14`" in capsys.readouterr().out) == (1, True)
+
+
+def test_dict_is_refused_whatever_the_minimum_python(report: Report):
+    source = "def f(a: dict[str, int]): ..."
+    assert report(immutability, source, python=">=3.12") == ["IMM001"]
+
+
+def test_outdated_exemption_is_reported(report: Report):
+    source = "def f(a: int): ...  # noqa: IMM001 - the caller fills it"
+    assert report(immutability, source) == ["IMM010"]
+
+
+BOUNDARY = '[tool.immutability]\nboundary = ["src/project/api.py"]\n'
+ABC = "from collections.abc import Mapping\nfrom dataclasses import dataclass, field\n"
+
+
+def _at_boundary(report: Report, source: str) -> list[str]:
+    return report(
+        immutability, ABC + source, settings=BOUNDARY, path="src/project/api.py"
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("def f(a: Mapping[str, int]): ...", id="public function"),
+        pytest.param(
+            "class A:\n    def f(self, a: Mapping[str, int]): ...", id="public method"
+        ),
+        pytest.param(
+            "class A:\n    def __init__(self, a: Mapping[str, int]): ...",
+            id="constructor",
+        ),
+        pytest.param(
+            "@dataclass(frozen=True)\nclass A:\n    a: Mapping[str, int]",
+            id="dataclass field",
+        ),
+        pytest.param(
+            "import numpy as np\n@dataclass(frozen=True)\nclass A:\n    a: np.ndarray",
+            id="array in a dataclass field",
+        ),
+        pytest.param("type A = Mapping[str, int]", id="public alias"),
+        pytest.param("Lookup = Mapping[str, int]", id="public alias by assignment"),
+        pytest.param(
+            "from typing import TypeAlias\nA: TypeAlias = Mapping[str, int]",
+            id="public alias with TypeAlias",
+        ),
+    ],
+)
+def test_boundary_takes_abstract_containers(report: Report, source: str):
+    assert _at_boundary(report, source) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param("def f(a: dict[str, int]): ...", "IMM001", id="mutable"),
+        pytest.param("def f() -> Mapping[str, int]: ...", "IMM001", id="return"),
+        pytest.param("def _f(a: Mapping[str, int]): ...", "IMM001", id="private"),
+        pytest.param(
+            "class _A:\n    def f(self, a: Mapping[str, int]): ...",
+            "IMM001",
+            id="method of a private class",
+        ),
+        pytest.param(
+            "def f():\n    def g(a: Mapping[str, int]): ...",
+            "IMM001",
+            id="nested function",
+        ),
+        pytest.param("class A:\n    a: Mapping[str, int]", "IMM001", id="plain class"),
+        pytest.param(
+            "@dataclass(frozen=True)\nclass A:\n"
+            "    a: Mapping[str, int] = field(init=False)",
+            "IMM001",
+            id="field that is no constructor parameter",
+        ),
+        pytest.param("type _A = Mapping[str, int]", "IMM001", id="private alias"),
+        pytest.param(
+            "@dataclass(frozen=True)\nclass A:\n"
+            "    a: Mapping[str, int] = field(default_factory=dict)",
+            "IMM005",
+            id="own default",
+        ),
+        pytest.param(
+            "import pandas as pd\n@dataclass(frozen=True)\nclass A:\n"
+            "    a: pd.DataFrame",
+            "IMM003",
+            id="pandas object",
+        ),
+    ],
+)
+def test_boundary_stays_strict_otherwise(report: Report, source: str, expected: str):
+    assert _at_boundary(report, source) == [expected]
+
+
+ARRAYS = (
+    "import functools\nimport numpy as np\nimport pandas as pd\n"
+    "from numpy.typing import NDArray\nfrom collections.abc import Callable\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param("class A:\n    a: np.ndarray", ["IMM002"], id="attribute"),
+        pytest.param("A: NDArray[np.float64]", ["IMM002"], id="module variable"),
+        pytest.param(
+            "@functools.cache\ndef f() -> np.ndarray: ...", ["IMM002"], id="cache"
+        ),
+        pytest.param(
+            "@functools.lru_cache(maxsize=1)\ndef f() -> tuple[np.ndarray, int]: ...",
+            ["IMM002"],
+            id="cache with arguments",
+        ),
+        pytest.param("class A:\n    a: pd.DataFrame", ["IMM003"], id="data frame"),
+        pytest.param("class A:\n    a: pd.Series | None", ["IMM003"], id="series"),
+        pytest.param("def f(a: np.ndarray) -> pd.Series: ...", [], id="passed around"),
+        pytest.param("def f():\n    a: np.ndarray", [], id="local variable"),
+        pytest.param(
+            "class A:\n    a: Callable[[np.ndarray], np.ndarray]", [], id="function"
+        ),
+        pytest.param(
+            "from project.typing import ReadOnlyArray\nclass A:\n    a: ReadOnlyArray",
+            [],
+            id="read-only type",
+        ),
+    ],
+)
+def test_stored_arrays(report: Report, source: str, expected: list[str]):
+    assert report(immutability, ARRAYS + source) == expected
+
+
+@pytest.mark.parametrize(
+    ("decorator", "expected"),
+    [
+        ("@dataclass", ["IMM004"]),
+        ("@dataclass()", ["IMM004"]),
+        ("@dataclass(frozen=False)", ["IMM004"]),
+        ("@dataclass(slots=True, frozen=True)", []),
+        ("@final", []),
+    ],
+)
+def test_dataclass_must_be_frozen(report: Report, decorator: str, expected: list[str]):
+    source = f"from dataclasses import dataclass\n{decorator}\nclass A: ..."
+    assert report(immutability, source) == expected
+
+
+VALUES = "from collections import defaultdict\nfrom dataclasses import field\n"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("CACHE = {}", id="module variable"),
+        pytest.param("if CONDITION:\n    CACHE = []", id="in a condition"),
+        pytest.param("CACHE = {key: 1 for key in KEYS}", id="comprehension"),
+        pytest.param("CACHE = defaultdict(int)", id="constructor"),
+        pytest.param("CACHE = {} if CONDITION else None", id="conditional value"),
+        pytest.param("CACHE = [0] + OTHER", id="sum"),
+        pytest.param("CACHE = 3 * [0]", id="repetition"),
+        pytest.param("CACHE: frozendict[str, int] = {}", id="wrong annotation"),
+        pytest.param("class A:\n    a = set()", id="class attribute"),
+        pytest.param("class A:\n    a: B = field(default=[])", id="field default"),
+        pytest.param(
+            "class A:\n    a: B = field(kw_only=True, default_factory=dict)",
+            id="field factory",
+        ),
+        pytest.param(
+            "class A:\n    a: B = field(default_factory=lambda: {'a': 1})",
+            id="field lambda",
+        ),
+        pytest.param(
+            "class A:\n    def __init__(self):\n        self.a = []", id="attribute"
+        ),
+        pytest.param(
+            "class A:\n    def __post_init__(self):\n"
+            "        object.__setattr__(self, 'a', {})",
+            id="attribute of a frozen class",
+        ),
+        pytest.param(
+            "class A:\n    def __post_init__(self):\n"
+            "        super().__setattr__('a', {})",
+            id="attribute through super",
+        ),
+    ],
+)
+def test_reports_mutable_value_that_lasts(report: Report, source: str):
+    assert report(immutability, VALUES + source) == ["IMM005"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("CACHE = frozendict({'a': 1})", id="immutable value"),
+        pytest.param("CACHE = frozendict() | {'a': 1}", id="union with a frozendict"),
+        pytest.param("def f():\n    a = {}", id="local variable"),
+        pytest.param("__all__ = ['f']", id="__all__"),
+        pytest.param("class A:\n    __slots__ = ['a']", id="__slots__"),
+        pytest.param(
+            "class A:\n    a: B = field(default_factory=tuple)", id="immutable factory"
+        ),
+        pytest.param("class A:\n    a: B = field(init=True)", id="no default"),
+        pytest.param("class A:\n    a: int", id="no value"),
+        pytest.param(
+            "class A:\n    def __init__(self):\n        self.__annotations__ = {}",
+            id="metadata",
+        ),
+        pytest.param(
+            "class A:\n    def __init__(self, b):\n"
+            "        self.a, c = 1, []\n        c[0] = 1",
+            id="local list in a constructor",
+        ),
+    ],
+)
+def test_accepts_value_that_is_immutable_or_local(report: Report, source: str):
+    assert report(immutability, VALUES + source) == []
+
+
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        ("tuple[int, ...]", ["IMM006"]),
+        ("frozendict[str, int]", ["IMM006"]),
+        ("frozenset[int] | None", ["IMM006"]),
+        ("int", []),
+    ],
+)
+def test_cast_to_immutable_container(report: Report, target: str, expected: list[str]):
+    source = f"from typing import cast\ndef f(a):\n    return cast('{target}', a)"
+    assert report(immutability, source) == expected
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "self.a = 1",
+        "self.a += 1",
+        "self.a: int = 1",
+        "self.a[0] = 1",
+        "self.a.b = 1",
+        "del self.a",
+        "self.a, b = 1, 2",
+        "for self.a in range(3): ...",
+        "setattr(self, name, 1)",
+        "delattr(self, 'a')",
+        "object.__setattr__(self, 'a', 1)",
+        "object.__delattr__(self, 'a')",
+        "super().__setattr__('a', 1)",
+        "self.__setattr__('a', 1)",
+        "def g():\n            self.a = 1",
+    ],
+)
+def test_method_must_not_change_its_object(report: Report, statement: str):
+    source = f"class A:\n    def f(self):\n        {statement}"
+    assert report(immutability, source) == ["IMM007"]
+
+
+@pytest.mark.parametrize(
+    "name", ["__init__", "__new__", "__post_init__", "__setstate__"]
+)
+def test_constructor_may_change_its_object(report: Report, name: str):
+    source = f"class A:\n    def {name}(self):\n        self.a = 1"
+    assert report(immutability, source) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("def f(a):\n    a.b = 1", id="attribute of a parameter"),
+        pytest.param("def f(a):\n    a['b'] = 1", id="item of a parameter"),
+        pytest.param("def f(a):\n    a.loc[0, 'b'] = 1", id="data frame"),
+        pytest.param("def f(a):\n    a[0] += 1", id="in place"),
+        pytest.param("def f(a):\n    a += 1\n    a[0] = 1", id="after an addition"),
+        pytest.param("def f(a):\n    del a['b']", id="deletion"),
+        pytest.param("def f(a):\n    setattr(a, 'b', 1)", id="setattr"),
+        pytest.param(
+            "def f(a):\n    object.__setattr__(a, 'b', 1)", id="around a frozen class"
+        ),
+        pytest.param("def f():\n    CACHE['b'] = 1", id="module variable"),
+        pytest.param(
+            "def f():\n    global CACHE\n    CACHE = g()\n    CACHE['b'] = 1",
+            id="global variable",
+        ),
+        pytest.param(
+            "def f():\n    a = g()\n    def h():\n        a['b'] = 1",
+            id="variable of the enclosing function",
+        ),
+        pytest.param(
+            "class A:\n    def __init__(self, a):\n        a.b = 1",
+            id="parameter of a constructor",
+        ),
+        pytest.param(
+            "class A:\n    @staticmethod\n    def f(a):\n        a.b = 1",
+            id="static method",
+        ),
+        pytest.param(
+            "class A:\n    def f():\n        CACHE['b'] = 1", id="without parameters"
+        ),
+        pytest.param("async def f(a):\n    a.b = 1", id="coroutine"),
+    ],
+)
+def test_function_must_not_change_foreign_object(report: Report, source: str):
+    assert report(immutability, source) == ["IMM008"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param("b = {}\n    b['c'] = 1", id="own container"),
+        pytest.param("a = a.copy()\n    a['b'] = 1", id="copy of a parameter"),
+        pytest.param("for b in g():\n        b.c = 1", id="loop variable"),
+        pytest.param("with g() as b:\n        b.c = 1", id="context manager"),
+        pytest.param("def b(): ...\n    b.c = 1", id="own function"),
+        pytest.param("class B: ...\n    B.c = 1", id="own class"),
+        pytest.param("try: ...\n    except E as b:\n        b.c = 1", id="exception"),
+        pytest.param(
+            "match a:\n        case [b, *c]:\n            b.d = c[0] = 1",
+            id="match on a sequence",
+        ),
+        pytest.param(
+            "match a:\n        case {'b': 1, **c}:\n            c['d'] = 1",
+            id="match on a mapping",
+        ),
+        pytest.param("a.__signature__ = 1", id="metadata"),
+        pytest.param("setattr(a, '__name__', 1)", id="metadata by setattr"),
+        pytest.param("g(a).b = 1", id="result of a call"),
+        pytest.param("a.b", id="reading only"),
+        pytest.param("setattr(*a)", id="setattr with unknown arguments"),
+        pytest.param("a.b(1)", id="another method"),
+    ],
+)
+def test_function_may_change_what_it_created(report: Report, body: str):
+    assert report(immutability, f"def f(a):\n    {body}") == []
+
+
+def test_changes_at_module_level_are_configuration(report: Report):
+    assert report(immutability, "import plotly.io as pio\npio.a.b = 1") == []
+
+
+def test_nonlocal_is_refused(report: Report):
+    source = "def f():\n    a = 1\n    def g():\n        nonlocal a\n        a = 2"
+    assert report(immutability, source) == ["IMM009"]
+
+
+def test_quoted_text_that_is_no_type_is_ignored(report: Report):
+    assert report(immutability, "def f() -> 'a list of': ...") == []

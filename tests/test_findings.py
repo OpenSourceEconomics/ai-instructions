@@ -2,12 +2,12 @@
 
 from pathlib import Path
 
-import immutable_annotations
+import immutability
 import precise_annotations
 import pytest
 from conftest import Report
 
-HOOKS = pytest.mark.parametrize("hook", [immutable_annotations, precise_annotations])
+HOOKS = pytest.mark.parametrize("hook", [immutability, precise_annotations])
 OBJECT = "def f(a: object): ..."
 TABLE = "[tool.precise-annotations]\n"
 

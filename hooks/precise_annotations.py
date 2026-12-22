@@ -30,6 +30,7 @@ Exempt a line with `# noqa: PAN001 - <reason>` for `object` and
 import ast
 import sys
 from collections.abc import Iterator
+from pathlib import Path
 
 from _annotations import (
     Annotation,
@@ -62,12 +63,19 @@ ALIAS_STATEMENT_SINCE = (3, 12)
 LAZY_ANNOTATIONS_SINCE = (3, 14)
 """From here on ruff takes quotes in annotations to be superfluous."""
 UNQUOTED = frozenset(
-    {"parameter", "return", "attribute", "module variable", "local variable"}
+    {
+        "TypedDict field",
+        "attribute",
+        "local variable",
+        "module variable",
+        "parameter",
+        "return",
+    }
 )
 """The positions in which ruff removes quotes."""
 
 
-def find(tree: ast.Module) -> Iterator[Finding]:
+def find(tree: ast.Module, _path: Path) -> Iterator[Finding]:
     """Yield the findings in `tree`, before any exemption."""
     imports = imported_names(tree)
     known = {*imports, *_module_names(tree)}
@@ -107,7 +115,11 @@ def _imprecise(annotation: Annotation, imports: dict[str, str]) -> Iterator[Find
     for line, name in named_types(annotation.node, imports):
         code = IMPRECISE.get(name)
         fixed_by_python = code == "PAN001" and (
-            (annotation.kind == "parameter" and annotation.function in DATA_MODEL)
+            (
+                annotation.kind == "parameter"
+                and annotation.function is not None
+                and annotation.function.name in DATA_MODEL
+            )
             or (
                 annotation.kind == "class base"
                 and isinstance(annotation.node, ast.Name)

@@ -355,20 +355,52 @@ Do not lower the floor: below 0.3.10 the sentinels break under cloudpickle, sile
 anything that does not exercise a pickled DAG in its tests. No git or fork override is
 needed — the fix is on PyPI.
 
-## jaxtyping `Ellipsis` shim (under `from __future__ import annotations`)
+## jaxtyping shapes that lose their quotes
 
-Projects supporting Python < 3.14 keep `from __future__ import annotations` (PEP 563).
-Under that import, an annotation like `Int[Array, ...]` is stored as the source string
-`"Int[Array, ...]"`; runtime consumers (beartype, jaxtyping) `eval` it back, producing
-`Int[Array, Ellipsis]`. jaxtyping's subscript handler then calls `dim_str.strip()` and
-dies with `AttributeError` because `Ellipsis` is not a string. The shim coerces a bare
-`Ellipsis` to `"..."` inside `_MetaAbstractDtype.__getitem__`; see
-[`ttsim/_jaxtyping_patch.py`](https://github.com/ttsim-dev/ttsim/blob/main/src/ttsim/_jaxtyping_patch.py).
-Import it before any jaxtyping-subscripted type is created. Not fixed upstream:
-jaxtyping 0.3.11, the latest release, still raises this `AttributeError` on
-`Int[Array, ...]`. Projects on `requires-python >= 3.14` that have dropped
-`from __future__ import annotations` do not need the shim; they write the dimension as
-the string `"..."`, as pylcm does.
+Write a shape of one part with a leading space, `Float[Array, " ..."]` or
+`Float[Array, " n_obs"]`, or name the type in a `type` statement. Otherwise ruff's UP037
+removes the quotes wherever annotations are evaluated lazily, that is from Python 3.14
+on or under `from __future__ import annotations` (see `modules/jax.md`). `"..."` then
+becomes a bare `Ellipsis`, and jaxtyping dies with an `AttributeError` when beartype or
+`get_type_hints` evaluates the annotation. jaxtyping 0.3.11 does not accept it, and the
+proposal to do so was closed
+([patrick-kidger/jaxtyping#417](https://github.com/patrick-kidger/jaxtyping/issues/417)).
+
+The `precise-annotations` hook reports such shapes, before and after ruff has changed
+them (`PAN004`). ttsim still has many bare `...` and works around them with
+[`ttsim/_jaxtyping_patch.py`](https://github.com/ttsim-dev/ttsim/blob/main/src/ttsim/_jaxtyping_patch.py),
+which turns a bare `Ellipsis` back into `"..."`. New code needs no such patch.
+
+## Read-only arrays
+
+NumPy has no type for a read-only array, so a project that stores arrays defines one.
+The `immutability` hook accepts it where it refuses `np.ndarray` (`IMM002`), and
+beartype checks at runtime that the array is what the name says:
+
+```python
+from typing import Annotated
+
+import numpy as np
+from beartype.vale import Is
+from numpy.typing import NDArray
+
+
+def _is_read_only(array: NDArray[np.generic]) -> bool:
+    return not array.flags.writeable
+
+
+type ReadOnlyArray = Annotated[NDArray[np.generic], Is[_is_read_only]]
+
+
+def read_only(array: NDArray[np.generic]) -> ReadOnlyArray:
+    """Return a copy of `array` that cannot be written to."""
+    copied = np.array(array)
+    copied.flags.writeable = False
+    return copied
+```
+
+Copy before locking. Locking a view leaves the original writable, and a change to it
+shows through the view.
 
 ## Ruff configuration
 

@@ -284,6 +284,18 @@ ini_options.pdbcls = "pdbp:Pdb"
 consumers = [ "src", "docs" ]
 public = [ "src/project_name/" ]
 
+# Read by the two hooks on annotations and immutability. `ignore` and
+# `per-file-ignores` work as for ruff. `boundary` lists the files that take input
+# from users: public parameters there may be a `Mapping` or `Sequence`. Without it,
+# the whole project is strict.
+[tool.precise-annotations]
+ignore = []
+
+[tool.immutability]
+boundary = [ "src/project_name/api.py" ]
+ignore = []
+# per-file-ignores."src/project_name/old/*" = [ "IMM001" ]
+
 # codespell passes most econ/numerics jargon (crra, egm, endog, exog, gmm,
 # hessian, jacobian, heteroskedasticity) but not all of it, so the list below
 # carries the ones it does flag. Measured on a solver codebase: `statics` (as in
@@ -536,8 +548,9 @@ repos:
           - vulture==2.16
         pass_filenames: false
         files: \.py$|^pyproject\.toml$
-      # `object` and `Any` anywhere in an annotation. In a project with many old
-      # findings, narrow `files` to the clean folders and widen it over time.
+      # `object` and `Any` in annotations, old-style type aliases and jaxtyping
+      # shapes that ruff breaks (`PAN` codes). In a project with many old findings,
+      # switch codes off in `[tool.precise-annotations]` and work the list down.
       - id: precise-annotations
         name: annotations name precise types
         entry: python .ai-instructions/hooks/precise_annotations.py
@@ -545,12 +558,13 @@ repos:
         # Parses the project's code, so it must be as new as the project's Python.
         language_version: python3.15
         files: ^src/.*\.py$
-      # `dict`, `list`, `set` in signatures, attributes and aliases. For mappings it
-      # asks for `frozendict` if `requires-python` starts at 3.15 or later, and for
-      # `MappingProxyType` otherwise. Narrow `files` as above.
-      - id: immutable-annotations
-        name: signatures and attributes carry immutable containers
-        entry: python .ai-instructions/hooks/immutable_annotations.py
+      # Mutable values that others rely on, and changes to existing objects (`IMM`
+      # codes). For mappings it asks for `frozendict` if `requires-python` starts at
+      # 3.15 or later, and for `MappingProxyType` otherwise. Settings as above, in
+      # `[tool.immutability]`.
+      - id: immutability
+        name: values are immutable and stay unchanged
+        entry: python .ai-instructions/hooks/immutability.py
         language: python
         language_version: python3.15
         files: ^src/.*\.py$
@@ -596,7 +610,7 @@ ci:
     - notebook-cell-source-format
     - dead-code
     - precise-annotations
-    - immutable-annotations
+    - immutability
 ```
 
 The `pre-push` stage needs installing once per clone — `prek install -t pre-push`
@@ -770,8 +784,8 @@ jobs:
       - name: Refuse imprecise annotations
         run: pixi run --locked -e py314 prek run precise-annotations --all-files
         shell: bash -el {0}
-      - name: Refuse mutable containers in annotations
-        run: pixi run --locked -e py314 prek run immutable-annotations --all-files
+      - name: Refuse mutable values and changes to existing objects
+        run: pixi run --locked -e py314 prek run immutability --all-files
         shell: bash -el {0}
 ```
 
