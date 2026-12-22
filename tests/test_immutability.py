@@ -621,8 +621,9 @@ def test_keyword_arguments_belong_to_the_function(report: Report):
     assert report(immutability, source) == []
 
 
-def test_deep_copy_may_fill_its_memo(report: Report):
-    source = "class A:\n    def __deepcopy__(self, memo):\n        memo[id(self)] = 1"
+@pytest.mark.parametrize("parameters", ["self, memo", "self, memo, /"])
+def test_deep_copy_may_fill_its_memo(report: Report, parameters: str):
+    source = f"class A:\n    def __deepcopy__({parameters}):\n        memo[1] = self"
     assert report(immutability, source) == []
 
 

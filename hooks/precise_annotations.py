@@ -16,7 +16,8 @@
 parameters, returns, attributes, variables, type aliases, type parameters, class bases
 and the target of a `cast`. ruff's ANN401 sees only a bare `Any` in a signature. For
 generics without arguments (`dict` for `dict[str, int]`), turn on ty's
-`missing-type-argument`.
+`missing-type-argument`; it also covers the project's own generic classes, which can
+make for many findings at first.
 
 `object` is right for a function that accepts every value, but the hook cannot tell that
 from `object` written for want of the real type, so it asks for a reason there as well.

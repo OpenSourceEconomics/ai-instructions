@@ -313,7 +313,9 @@ def _fresh(node: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
     `__deepcopy__` is there to be filled.
     """
     if node.name == "__deepcopy__":
-        return frozenset(argument.arg for argument in node.args.args[1:])
+        return frozenset(
+            argument.arg for argument in [*node.args.posonlyargs, *node.args.args][1:]
+        )
     return frozenset({node.args.kwarg.arg} if node.args.kwarg else ())
 
 
