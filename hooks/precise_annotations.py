@@ -33,9 +33,11 @@ import ast
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from types import MappingProxyType
 
 from _annotations import (
     Annotation,
+    Imports,
     annotations,
     full_name,
     imported_names,
@@ -57,11 +59,13 @@ DATA_MODEL = frozenset(
         "__setattr__",
     }
 )
-IMPRECISE = {
-    "builtins.object": "PAN001",
-    "typing.Any": "PAN002",
-    "typing_extensions.Any": "PAN002",
-}
+IMPRECISE = MappingProxyType(
+    {
+        "builtins.object": "PAN001",
+        "typing.Any": "PAN002",
+        "typing_extensions.Any": "PAN002",
+    }
+)
 LAZY_ANNOTATIONS_SINCE = (3, 14)
 """From here on ruff takes quotes in annotations to be superfluous."""
 UNQUOTED = frozenset(
@@ -80,7 +84,7 @@ UNQUOTED = frozenset(
 def find(tree: ast.Module, _path: Path) -> Iterator[Finding]:
     """Yield the findings in `tree`, before any exemption."""
     imports = imported_names(tree)
-    known = {*imports, *_module_names(tree)}
+    known = _module_names(tree) | imports.keys()
     are_lazy = (
         imports.get("annotations") == "__future__.annotations"
         or (minimum_python() or LAZY_ANNOTATIONS_SINCE) >= LAZY_ANNOTATIONS_SINCE
@@ -112,7 +116,7 @@ HOOK = Hook(
 )
 
 
-def _imprecise(annotation: Annotation, imports: dict[str, str]) -> Iterator[Finding]:
+def _imprecise(annotation: Annotation, imports: Imports) -> Iterator[Finding]:
     for line, name in named_types(annotation.node, imports):
         code = IMPRECISE.get(name)
         fixed_by_python = code == "PAN001" and (
@@ -131,7 +135,7 @@ def _imprecise(annotation: Annotation, imports: dict[str, str]) -> Iterator[Find
             yield Finding(line, code, f"{annotation.kind} names `{short}`")
 
 
-def _shapes(annotation: Annotation, imports: dict[str, str]) -> Iterator[ast.expr]:
+def _shapes(annotation: Annotation, imports: Imports) -> Iterator[ast.expr]:
     """Yield what stands where a jaxtyping type expects its shape."""
     for node in ast.walk(unquoted(annotation.node)):
         if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Tuple):
@@ -140,7 +144,7 @@ def _shapes(annotation: Annotation, imports: dict[str, str]) -> Iterator[ast.exp
                 yield from node.slice.elts[1:]
 
 
-def _is_unquoted(shape: ast.expr, known: set[str]) -> bool:
+def _is_unquoted(shape: ast.expr, known: frozenset[str]) -> bool:
     """Whether `shape` is what is left of a string, not a constant of the module."""
     if _is_text(shape):
         return False
@@ -167,18 +171,18 @@ def _is_text(node: ast.expr) -> bool:
     return is_string or isinstance(node, ast.JoinedStr)
 
 
-def _module_names(tree: ast.Module) -> set[str]:
+def _module_names(tree: ast.Module) -> frozenset[str]:
     """Return the names that assignments at module level bind."""
-    return {
+    return frozenset(
         node.id
         for statement in tree.body
         if isinstance(statement, ast.Assign | ast.AnnAssign)
         for node in ast.walk(statement)
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
-    }
+    )
 
 
-def main(paths: list[str]) -> int:
+def main(paths: tuple[str, ...]) -> int:
     """Check every file in `paths`; return 1 if anything was found."""
     return run(
         paths,
@@ -189,4 +193,4 @@ def main(paths: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main(tuple(sys.argv[1:])))

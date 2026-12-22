@@ -69,10 +69,12 @@ import ast
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from types import MappingProxyType
 
 from _annotations import (
     TYPED_DICT,
     Annotation,
+    Imports,
     annotations,
     full_name,
     imported_names,
@@ -87,7 +89,15 @@ from _changes import (
     is_dunder,
     own_nodes,
 )
-from _findings import Finding, Hook, matches, minimum_python, run, settings
+from _findings import (
+    Finding,
+    Hook,
+    is_ignored,
+    matches,
+    minimum_python,
+    run,
+    settings,
+)
 
 MUTABLE = frozenset(
     {
@@ -143,12 +153,14 @@ IMMUTABLE = frozenset(
         "typing.Tuple",
     }
 )
-STORED = {
-    "numpy.ndarray": ("IMM002", "a writable NumPy array"),
-    "numpy.typing.NDArray": ("IMM002", "a writable NumPy array"),
-    "pandas.DataFrame": ("IMM003", "a pandas object"),
-    "pandas.Series": ("IMM003", "a pandas object"),
-}
+STORED = MappingProxyType(
+    {
+        "numpy.ndarray": ("IMM002", "a writable NumPy array"),
+        "numpy.typing.NDArray": ("IMM002", "a writable NumPy array"),
+        "pandas.DataFrame": ("IMM003", "a pandas object"),
+        "pandas.Series": ("IMM003", "a pandas object"),
+    }
+)
 CACHES = frozenset(
     {"functools.cache", "functools.cached_property", "functools.lru_cache"}
 )
@@ -156,19 +168,19 @@ FROZENDICT_SINCE = (3, 15)
 CONVENTIONS = frozenset({"__all__", "__slots__"})
 """Names that Python reads as a list by convention."""
 
-type Imports = dict[str, str]
-
 
 def find(tree: ast.Module, path: Path) -> Iterator[Finding]:
     """Yield the findings in `tree`, before any exemption."""
     imports = imported_names(tree)
     boundary = settings(HOOK.table).get("boundary", ())
     takes_input = any(matches(path, pattern) for pattern in boundary)
+    reports_types = not is_ignored(path, "IMM001", HOOK)
     already = set()
     for annotation in annotations(tree, imports):
         is_input = takes_input and annotation.takes_input
         for finding in _containers(annotation, imports, is_input=is_input):
-            already.add(id(annotation.node))
+            if reports_types:
+                already.add(id(annotation.node))
             yield finding
         yield from _stored(annotation, imports, is_input=is_input)
         yield from _casts(annotation, imports)
@@ -365,7 +377,7 @@ def _short(name: str) -> str:
     return name.rpartition(".")[2]
 
 
-def main(paths: list[str]) -> int:
+def main(paths: tuple[str, ...]) -> int:
     """Check every file in `paths`; return 1 if anything was found."""
     minimum = minimum_python()
     if minimum is None:
@@ -385,4 +397,4 @@ def main(paths: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main(tuple(sys.argv[1:])))

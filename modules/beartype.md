@@ -155,20 +155,22 @@ from jaxtyping import Float, Int, Bool
 from jax import Array
 
 # Canonical (narrow) — internal use.
-FloatColumn: TypeAlias = Float[Array | np.ndarray, " n_obs"]
-IntColumn: TypeAlias = Int[Array | np.ndarray, " n_obs"]
-BoolColumn: TypeAlias = Bool[Array | np.ndarray, " n_obs"]
+type FloatColumn = Float[Array | np.ndarray, " n_obs"]
+type IntColumn = Int[Array | np.ndarray, " n_obs"]
+type BoolColumn = Bool[Array | np.ndarray, " n_obs"]
 
-ScalarFloat: TypeAlias = float | np.floating
-ScalarInt: TypeAlias = int | np.integer
-ScalarBool: TypeAlias = bool | np.bool_
+type ScalarFloat = float | np.floating
+type ScalarInt = int | np.integer
+type ScalarBool = bool | np.bool_
 
 # Wide — user boundary only.
-UserScalarFloat: TypeAlias = float | int | np.floating | np.integer
-UserFloatColumn: TypeAlias = FloatColumn | pd.Series
-UserIntColumn: TypeAlias = IntColumn | pd.Series
-UserBoolColumn: TypeAlias = BoolColumn | pd.Series
+type UserScalarFloat = float | int | np.floating | np.integer
+type UserFloatColumn = FloatColumn | pd.Series
+type UserIntColumn = IntColumn | pd.Series
+type UserBoolColumn = BoolColumn | pd.Series
 ```
+
+`isinstance` does not accept a `type` alias: write out the classes there.
 
 Use `User*` on `@beartype`-decorated entry points. Convert to the narrow alias
 immediately via an explicit `_canonicalize_*` boundary function:
@@ -191,7 +193,7 @@ matches only the JAX type. NumPy arrays under the same claw get rejected. Union 
 with `np.ndarray` in every column alias:
 
 ```python
-FloatColumn: TypeAlias = Float[Array | np.ndarray, " n_obs"]
+type FloatColumn = Float[Array | np.ndarray, " n_obs"]
 ```
 
 When `jax` is an optional runtime dependency, fall back to `np.ndarray` if the import
@@ -207,27 +209,32 @@ except ImportError:
 This keeps one vocabulary across backends — call sites never have to mention which
 backend they are running under.
 
-## Two-definition pattern for recursive aliases
+## Recursive aliases
 
-beartype's runtime forward-ref machinery cannot resolve recursive `TypeAlias` whose
-inner stringified name is itself the alias. The pattern below keeps the precise type for
-**ty** and a wider runtime form for beartype:
+One `type` statement is enough for a tree of immutable mappings:
+
+```python
+type NestedData = MappingProxyType[str, FloatColumn | IntColumn | NestedData]
+```
+
+beartype checks only the outermost mapping here, not what it holds. ty checks every
+level. The same holds for `frozendict`.
+
+A user boundary that accepts a recursive `Mapping` needs two definitions. beartype
+0.23.1 follows the recursion only so far and then refuses valid data, from the third
+level on, so give it a wider form:
 
 ```python
 if TYPE_CHECKING:
-    NestedData: TypeAlias = Mapping[
-        str, "FloatColumn | IntColumn | BoolColumn | NestedData"
-    ]
+    type UserNestedData = Mapping[str, UserFloatColumn | UserIntColumn | UserNestedData]
 else:
-    # Wider runtime form — beartype only needs a Mapping subtype here.
-    NestedData = Mapping[str, FloatColumn | IntColumn | BoolColumn | Mapping]
+    # Wider runtime form: beartype refuses valid trees with three levels otherwise.
+    type UserNestedData = Mapping[str, UserFloatColumn | UserIntColumn | Mapping]
 ```
 
-The runtime check on the recursive types becomes weaker — beartype validates the outer
-`Mapping` and the first level of values, but a malformed deeper level slips through.
-Static checking via ty is still precise. Reserve this pattern for the handful of aliases
-that truly need it (recursive trees, lookup dicts); flag each occurrence in the alias's
-surrounding comment.
+beartype then validates the outer `Mapping` and the first level of values, but a
+malformed deeper level slips through. Reserve this pattern for the handful of aliases
+that truly need it, and flag each occurrence in the alias's surrounding comment.
 
 ## PEP 649 and `from __future__ import annotations`
 
@@ -242,9 +249,8 @@ Strategy depends on `requires-python`:
   evaluates annotations lazily without stringifying them, so beartype gets real objects.
 - **`requires-python < 3.14`**: keep the future-import. Hoist every name beartype needs
   to see (column aliases, scalar aliases, `Callable`, `Any`, `ModuleType`, `datetime`,
-  recursive aliases via the two-definition pattern) **out** of `TYPE_CHECKING` blocks
-  and into module scope. Leave only forward types that would create import cycles inside
-  `TYPE_CHECKING`.
+  recursive aliases) **out** of `TYPE_CHECKING` blocks and into module scope. Leave only
+  forward types that would create import cycles inside `TYPE_CHECKING`.
 
 PEP 612 `ParamSpec` annotations (`*args: P.args, **kwargs: P.kwargs`) do not resolve
 under stringified annotations plus beartype. Apply `@no_type_check` to the affected

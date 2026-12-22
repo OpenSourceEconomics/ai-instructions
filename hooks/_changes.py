@@ -2,14 +2,17 @@
 
 The analysis stays inside one function and goes by names: whatever the function binds to
 a name itself counts as its own, also if that is a second name for a parameter or an
-element of one. The local variables of an enclosing function are not its own: a nested
-function that fills one keeps hidden state, just as with `nonlocal`.
+element of one. A parameter stays foreign, though, if it is bound to what may be a
+foreign object still, as in `a = a.copy() if condition else a`. The local variables of
+an enclosing function are not its own: a nested function that fills one keeps hidden
+state, just as with `nonlocal`.
 """
 
 import ast
 import functools
-from collections.abc import Generator, Iterable, Iterator
+from collections.abc import Generator, Iterator
 from dataclasses import dataclass
+from types import MappingProxyType
 
 _COMPREHENSIONS = (ast.DictComp, ast.GeneratorExp, ast.ListComp, ast.SetComp)
 CONSTRUCTORS = frozenset({"__init__", "__new__", "__post_init__", "__setstate__"})
@@ -64,27 +67,39 @@ def functions(tree: ast.Module) -> Iterator[Function]:
         pending += [(child, owner, instance) for child in ast.iter_child_nodes(node)]
 
 
-def _constructors(tree: ast.Module) -> dict[ast.ClassDef, frozenset[str]]:
+type _Callers = MappingProxyType[str, frozenset[str | None]]
+"""The callers of each method of a class, None for a use that may run at any time."""
+
+
+def _constructors(
+    tree: ast.Module,
+) -> MappingProxyType[ast.ClassDef, frozenset[str]]:
     """Return the methods of each class that run only while an object is built.
 
     Next to the constructors, these are the private methods that only they, or other
     such methods, call. Any other use of the name in the module rules a method out.
     """
-    nodes = list(ast.walk(tree))
-    callers: dict[ast.ClassDef, dict[str, set[str | None]]] = {}
+    nodes = tuple(ast.walk(tree))
+    callers = {}
     seen: set[ast.AST] = set()
     for owner in nodes:
         if isinstance(owner, ast.ClassDef):
             callers[owner], uses = _callers(owner)
             seen |= uses
-    for node in nodes:
-        if isinstance(node, ast.Attribute) and node not in seen:
-            for by_name in callers.values():
-                by_name.get(node.attr, set()).add(None)
-    return {owner: _only_building(by_name) for owner, by_name in callers.items()}
+    elsewhere = frozenset(
+        node.attr
+        for node in nodes
+        if isinstance(node, ast.Attribute) and node not in seen
+    )
+    return MappingProxyType(
+        {
+            owner: _only_building(by_name, elsewhere)
+            for owner, by_name in callers.items()
+        }
+    )
 
 
-def _callers(owner: ast.ClassDef) -> tuple[dict[str, set[str | None]], set[ast.AST]]:
+def _callers(owner: ast.ClassDef) -> tuple[_Callers, frozenset[ast.AST]]:
     """Return who calls each method of `owner` on its own object, and those uses.
 
     None stands for a use that may run at any time, such as a call in a lambda.
@@ -117,12 +132,20 @@ def _callers(owner: ast.ClassDef) -> tuple[dict[str, set[str | None]], set[ast.A
                 ):
                     uses.add(node)
                     callers[attribute].add(method.name if node in called else None)
-    return callers, uses
+    frozen = {name: frozenset(by) for name, by in callers.items()}
+    return MappingProxyType(frozen), frozenset(uses)
 
 
-def _only_building(callers: dict[str, set[str | None]]) -> frozenset[str]:
-    """Return the constructors and the private methods that run only within them."""
-    private = {name for name in callers if name.startswith("_") and not is_dunder(name)}
+def _only_building(callers: _Callers, elsewhere: frozenset[str]) -> frozenset[str]:
+    """Return the constructors and the private methods that run only within them.
+
+    A method whose name is in `elsewhere` may be called from outside its class.
+    """
+    private = {
+        name
+        for name in callers.keys() - elsewhere
+        if name.startswith("_") and not is_dunder(name)
+    }
     while True:
         reached: set[str] = set(CONSTRUCTORS)
         while more := {n for n in private - reached if callers[n] & reached}:
@@ -152,7 +175,7 @@ def changes(function: Function) -> Iterator[Change]:
     What a constructor does to the object it builds is left out, and so is metadata such
     as `__signature__`, which Python keeps in attributes with such names.
     """
-    own = _stored(function.node.body) - _parameters(function.node)
+    own = _stored(*function.node.body) - _parameters(function.node)
     own |= _fresh(function.node)
     for line, target in _block(function.node.body, own, function):
         on_instance = _root(target) == function.instance
@@ -194,7 +217,9 @@ afterwards, or None if execution never gets there."""
 
 
 def _block(
-    statements: list[ast.stmt], own: frozenset[str], function: Function
+    statements: list[ast.stmt],  # noqa: IMM001 - `ast` keeps statements in lists
+    own: frozenset[str],
+    function: Function,
 ) -> _Changes:
     """Yield the changes in `statements` to objects behind names not in `own`.
 
@@ -235,14 +260,40 @@ def _simple(node: ast.stmt, own: frozenset[str], function: Function) -> _Changes
         yield from _expression(node, own, function)
     if isinstance(node, ast.Return | ast.Raise | ast.Break | ast.Continue):
         return None
-    return own | _stored([node])
+    return own | (_stored(node) - _still_foreign(node, own))
+
+
+def _still_foreign(node: ast.stmt, own: frozenset[str]) -> frozenset[str]:
+    """Return the names that `node` binds to what may be an object not in `own`."""
+    if not isinstance(node, ast.Assign | ast.AnnAssign) or node.value is None:
+        return frozenset()
+    if _possible_names(node.value) <= own:
+        return frozenset()
+    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    return frozenset(target.id for target in targets if isinstance(target, ast.Name))
+
+
+def _possible_names(value: ast.expr) -> frozenset[str]:
+    """Return the names whose object `value` may be, such as `a` in `a or b.copy()`."""
+    match value:
+        case ast.Name(id=name):
+            return frozenset({name})
+        case ast.IfExp(body=body, orelse=orelse):
+            parts = (body, orelse)
+        case ast.BoolOp(values=values):
+            parts = tuple(values)
+        case ast.NamedExpr(value=inner):
+            parts = (inner,)
+        case _:
+            parts = ()
+    return frozenset().union(*map(_possible_names, parts))
 
 
 def _if(node: ast.If, own: frozenset[str], function: Function) -> _Changes:
     yield from _expression(node.test, own, function)
     end = yield from _block(node.body, own, function)
     other_end = yield from _block(node.orelse, own, function)
-    return _on_every_path([end, other_end])
+    return _on_every_path(end, other_end)
 
 
 def _with(
@@ -250,7 +301,7 @@ def _with(
 ) -> _Changes:
     for item in node.items:
         yield from _expression(item, own, function)
-    return (yield from _block(node.body, own | _stored(node.items), function))
+    return (yield from _block(node.body, own | _stored(*node.items), function))
 
 
 def _loop(
@@ -263,7 +314,7 @@ def _loop(
     else:
         yield from _expression(node.iter, own, function)
         yield from _expression(node.target, own, function)
-        in_body = own | _stored([node.target])
+        in_body = own | _stored(node.target)
     yield from _block(node.body, in_body, function)
     yield from _block(node.orelse, own, function)
     return own
@@ -281,7 +332,7 @@ def _try(
         caught = own | ({handler.name} if handler.name else set())
         ends.append((yield from _block(handler.body, caught, function)))
     final = yield from _block(node.finalbody, own, function)
-    end = _on_every_path(ends)
+    end = _on_every_path(*ends)
     return None if final is None or end is None else end | final
 
 
@@ -290,14 +341,14 @@ def _match(node: ast.Match, own: frozenset[str], function: Function) -> _Changes
     yield from _expression(node.subject, own, function)
     ends = [own]
     for case in node.cases:
-        in_case = own | _stored([case.pattern])
+        in_case = own | _stored(case.pattern)
         if case.guard is not None:
             yield from _expression(case.guard, in_case, function)
         ends.append((yield from _block(case.body, in_case, function)))
-    return _on_every_path(ends)
+    return _on_every_path(*ends)
 
 
-def _on_every_path(ends: list[frozenset[str] | None]) -> frozenset[str] | None:
+def _on_every_path(*ends: frozenset[str] | None) -> frozenset[str] | None:
     """Return the names that are the function's own whichever path was taken."""
     reached = [end for end in ends if end is not None]
     return frozenset.intersection(*reached) if reached else None
@@ -310,7 +361,7 @@ def _expression(
     if isinstance(node, ast.AnnAssign) and node.value is None:
         return
     if isinstance(node, _COMPREHENSIONS):
-        own |= _stored(part.target for part in node.generators)
+        own |= _stored(*(part.target for part in node.generators))
     for target in _changed(node, function):
         root = _root(target)
         if root is not None and (root not in own or root in function.elsewhere):
@@ -340,7 +391,7 @@ def _is_freezing(node: ast.stmt) -> bool:
     )
 
 
-def _stored(nodes: Iterable[ast.AST]) -> frozenset[str]:
+def _stored(*nodes: ast.AST) -> frozenset[str]:
     """Return the names that `nodes` bind in their own function.
 
     A comprehension has a scope of its own, and `x += 1` changes a mutable `x` in place.

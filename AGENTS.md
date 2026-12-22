@@ -46,6 +46,10 @@ itself, may be mutable.
   parameter, `params.loc[...] = ...` included: copy it first.
 - The `immutability` hook checks these rules. Where one cannot hold, end the line with
   `# noqa: IMM<number> - <reason>`.
+- A project may switch rules off, in `[tool.immutability]` for this section and in
+  `[tool.precise-annotations]` for the type hints above (`ignore`, `per-file-ignores`).
+  Where a rule is off, follow the surrounding code: no conversions or copies just to
+  satisfy it.
 - `NewType` to distinguish same-typed domain values (`Period`, `Age`); `Enum` for
   categorical values instead of string-literal or boolean flags.
 

@@ -20,7 +20,7 @@ UNCLOSED = """@book{broken2021,
 def _status(tmp_path: Path, text: str, *options: str) -> int:
     path = tmp_path / "references.bib"
     path.write_text(text)
-    return verify_bibliography.main([str(path), *options])
+    return verify_bibliography.main((str(path), *options))
 
 
 @pytest.mark.parametrize(
@@ -141,5 +141,5 @@ def test_warnings_as_errors_fails_on_a_warning(tmp_path: Path):
 def test_main_refuses_a_file_that_does_not_exist(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
-    status = verify_bibliography.main([str(tmp_path / "missing.bib")])
+    status = verify_bibliography.main((str(tmp_path / "missing.bib"),))
     assert (status, "could not read" in capsys.readouterr().out) == (1, True)

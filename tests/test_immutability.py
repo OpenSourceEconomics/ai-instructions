@@ -152,7 +152,7 @@ def _status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, pyproject: str) 
     (tmp_path / "pyproject.toml").write_text(pyproject)
     (tmp_path / "module.py").write_text(PROXY)
     monkeypatch.chdir(tmp_path)
-    return immutability.main(["module.py"])
+    return immutability.main(("module.py",))
 
 
 @pytest.mark.parametrize(
@@ -199,7 +199,7 @@ def test_immutability_needs_a_pyproject(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
     monkeypatch.chdir(tmp_path)
-    status = immutability.main(["module.py"])
+    status = immutability.main(("module.py",))
     assert (status, "`>=3.14`" in capsys.readouterr().out) == (1, True)
 
 
@@ -392,6 +392,23 @@ def test_reports_mutable_value_that_lasts(report: Report, source: str):
 
 
 @pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ("", ["IMM001"]),
+        ('ignore = ["IMM001"]', ["IMM005"]),
+        ('per-file-ignores."src/*" = ["IMM001"]', ["IMM005"]),
+        ('ignore = ["IMM001", "IMM005"]', []),
+    ],
+)
+def test_mutable_value_is_reported_once_whichever_code_is_on(
+    report: Report, settings: str, expected: list[str]
+):
+    source = "CACHE: dict[str, int] = {}"
+    table = f"[tool.immutability]\n{settings}"
+    assert report(immutability, source, settings=table) == expected
+
+
+@pytest.mark.parametrize(
     "source",
     [
         pytest.param("CACHE = frozendict({'a': 1})", id="immutable value"),
@@ -520,6 +537,20 @@ def test_constructor_may_change_its_object(report: Report, name: str):
             id="copy on one path",
         ),
         pytest.param(
+            "def f(a, c):\n    a = copy(a) if c else a\n    a.b = 1",
+            id="copy in a conditional expression",
+        ),
+        pytest.param(
+            "def f(a):\n    a = g() or a\n    a.b = 1", id="fallback to the parameter"
+        ),
+        pytest.param(
+            "def f(a, c):\n    a: A = (c := c or a)\n    a.b = 1",
+            id="bound to another parameter",
+        ),
+        pytest.param(
+            "def f(a):\n    a = CACHE\n    a.b = 1", id="bound to a module variable"
+        ),
+        pytest.param(
             "def f(a):\n    for a in g(a): ...\n    a.b = 1",
             id="loop that may not run",
         ),
@@ -559,6 +590,13 @@ def test_function_must_not_change_foreign_object(report: Report, source: str):
     [
         pytest.param("b = {}\n    b['c'] = 1", id="own container"),
         pytest.param("a = a.copy()\n    a['b'] = 1", id="copy of a parameter"),
+        pytest.param(
+            "a = copy(a) if g() else h(a)\n    a.b = 1", id="copy in either case"
+        ),
+        pytest.param(
+            "b = copy(a)\n    a = b\n    a.b = 1", id="bound to an own object"
+        ),
+        pytest.param("a: A\n    a = copy(a)\n    a.b = 1", id="bare annotation"),
         pytest.param(
             "if g():\n        a = copy(a)\n        a.b = 1", id="copy on this path"
         ),

@@ -25,14 +25,19 @@ import io
 import re
 import tokenize
 import tomllib
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
+from typing import Any
 
 PYPROJECT = Path("pyproject.toml")
 OLDEST_PYTHON = (3, 12)
 """The first version with the `type` statement."""
 NOQA = re.compile(r"#\s*noqa:\s*(?P<codes>[A-Z]+\d+(?:[\s,]+[A-Z]+\d+)*)(?P<rest>.*)")
+
+type Table = MappingProxyType[str, Any]  # noqa: PAN002 - TOML values of every type
+"""A table of `pyproject.toml`."""
 
 
 @dataclass(frozen=True)
@@ -54,7 +59,7 @@ class Hook:
     """The codes it reports."""
     outdated: str
     """The code for an exemption that exempts nothing."""
-    find: Callable[[ast.Module, Path], Iterable[Finding]]
+    find: Callable[[ast.Module, Path], Iterator[Finding]]
     """Returns the findings in the module at a path, before any exemption."""
 
 
@@ -66,7 +71,7 @@ class Exemption:
     has_reason: bool
 
 
-def run(paths: Iterable[str], hook: Hook, *, hint: str) -> int:
+def run(paths: tuple[str, ...], hook: Hook, *, hint: str) -> int:
     """Print the findings in `paths`, then `hint`; return the exit status."""
     if (minimum_python() or OLDEST_PYTHON) < OLDEST_PYTHON:
         raise SystemExit(
@@ -116,9 +121,14 @@ def check(path: Path, hook: Hook) -> tuple[Finding, ...]:
     return tuple(sorted(kept, key=lambda finding: (finding.line, finding.code)))
 
 
-def settings(table: str) -> dict:
+def settings(table: str) -> Table:
     """Return `[tool.<table>]` of the project, empty if there is none."""
-    return _pyproject().get("tool", {}).get(table, {})
+    return MappingProxyType(_pyproject().get("tool", {}).get(table, {}))
+
+
+def is_ignored(path: Path, code: str, hook: Hook) -> bool:
+    """Whether the settings of `hook` switch `code` off for `path`."""
+    return _is_ignored(path, code, _ignored(hook))
 
 
 def minimum_python() -> tuple[int, int] | None:
@@ -130,29 +140,31 @@ def minimum_python() -> tuple[int, int] | None:
     return (int(bound[1]), int(bound[2])) if bound else None
 
 
-def _pyproject() -> dict:
+def _pyproject() -> Table:
     if not PYPROJECT.is_file():
-        return {}
+        return MappingProxyType({})
     return _parsed(PYPROJECT.read_text(encoding="utf-8"))
 
 
 @functools.cache
-def _parsed(toml: str) -> dict:
+def _parsed(toml: str) -> Table:
     """Parse `toml` once, however many annotations ask for a setting."""
-    return tomllib.loads(toml)
+    return MappingProxyType(tomllib.loads(toml))
 
 
-def _first_lines(tree: ast.Module) -> dict[int, int]:
+def _first_lines(tree: ast.Module) -> MappingProxyType[int, int]:
     """Map each line of a statement without a body to the first line of it."""
-    return {
-        line: node.lineno
-        for node in ast.walk(tree)
-        if isinstance(node, ast.stmt) and not hasattr(node, "body")
-        for line in range(node.lineno, node.end_lineno + 1)
-    }
+    return MappingProxyType(
+        {
+            line: node.lineno
+            for node in ast.walk(tree)
+            if isinstance(node, ast.stmt) and not hasattr(node, "body")
+            for line in range(node.lineno, node.end_lineno + 1)
+        }
+    )
 
 
-def _exemptions(source: str) -> dict[int, Exemption]:
+def _exemptions(source: str) -> MappingProxyType[int, Exemption]:
     """Return the `# noqa` comments that name codes, by line."""
     exemptions = {}
     for token in tokenize.generate_tokens(io.StringIO(source).readline):
@@ -162,7 +174,7 @@ def _exemptions(source: str) -> dict[int, Exemption]:
                 has_reason=re.match(r"\s+(?:--?|[\u2013\u2014])\s+\S", noqa["rest"])
                 is not None,
             )
-    return exemptions
+    return MappingProxyType(exemptions)
 
 
 def _ignored(hook: Hook) -> tuple[tuple[str, tuple[str, ...]], ...]:

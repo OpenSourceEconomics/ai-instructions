@@ -10,6 +10,7 @@ import builtins
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from types import MappingProxyType
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -18,6 +19,9 @@ _CAP_WORDS = re.compile(r"_*[A-Z]\w*[a-z]\w*")
 _CONSTANT = re.compile(r"_*[A-Z][A-Z0-9_]+")
 _ANYTHING = frozenset({"builtins.object", "typing.Any", "typing_extensions.Any"})
 TYPED_DICT = frozenset({"typing.TypedDict", "typing_extensions.TypedDict"})
+
+type Imports = MappingProxyType[str, str]
+"""The full name of what each imported name binds."""
 
 
 @dataclass(frozen=True)
@@ -49,7 +53,7 @@ class _Scope:
     is_dataclass: bool = False
 
 
-def annotations(tree: ast.Module, imports: dict[str, str]) -> Iterator[Annotation]:
+def annotations(tree: ast.Module, imports: Imports) -> Iterator[Annotation]:
     """Yield every annotation in `tree`."""
     typed_dicts = _typed_dicts(tree, imports)
     module = _Scope("module variable", is_public=True)
@@ -72,7 +76,7 @@ def annotations(tree: ast.Module, imports: dict[str, str]) -> Iterator[Annotatio
 
 
 def _annotations_of(
-    node: ast.AST, scope: _Scope, imports: dict[str, str]
+    node: ast.AST, scope: _Scope, imports: Imports
 ) -> Iterator[Annotation]:
     """Yield the annotations of `node` itself, not of what it contains."""
     match node:
@@ -103,7 +107,7 @@ def _annotations_of(
 
 def _variable(node: ast.AnnAssign, scope: _Scope) -> Annotation:
     """Return the annotation of an annotated variable, attribute or alias."""
-    head = full_name(node.annotation, {}).rpartition(".")[2]
+    head = full_name(node.annotation, MappingProxyType({})).rpartition(".")[2]
     if head == "TypeAlias" and node.value is not None:
         is_public = scope.is_public and _is_public(ast.unparse(node.target))
         return Annotation(
@@ -128,7 +132,7 @@ def _variable(node: ast.AnnAssign, scope: _Scope) -> Annotation:
     )
 
 
-def _typed_dicts(tree: ast.Module, imports: dict[str, str]) -> frozenset[str]:
+def _typed_dicts(tree: ast.Module, imports: Imports) -> frozenset[str]:
     """Return the names of the classes in `tree` that are a `TypedDict`."""
     names: set[str] = set()
     for node in ast.walk(tree):
@@ -149,7 +153,7 @@ def _is_public(name: str) -> bool:
     return is_dunder or not name.startswith("_")
 
 
-def _call(node: ast.Call, imports: dict[str, str]) -> Iterator[Annotation]:
+def _call(node: ast.Call, imports: Imports) -> Iterator[Annotation]:
     """Yield the types that a call of `cast`, `TypeVar` and the like names."""
     function = full_name(node.func, imports)
     if function in {"typing.cast", "typing_extensions.cast"}:
@@ -167,7 +171,7 @@ def _call(node: ast.Call, imports: dict[str, str]) -> Iterator[Annotation]:
         yield from (Annotation(part, "type alias") for part in node.args[1:])
 
 
-def _is_alias(node: ast.Assign, imports: dict[str, str]) -> bool:
+def _is_alias(node: ast.Assign, imports: Imports) -> bool:
     """Whether a module-level assignment defines a type alias: `Name = dict[...]`."""
     target = node.targets[0]
     if not isinstance(target, ast.Name) or not _CAP_WORDS.fullmatch(target.id):
@@ -179,7 +183,7 @@ def _is_alias(node: ast.Assign, imports: dict[str, str]) -> bool:
     )
 
 
-def _reads_as_type(node: ast.expr, imports: dict[str, str]) -> bool:
+def _reads_as_type(node: ast.expr, imports: Imports) -> bool:
     """Whether `node` has the form of a type and not of a value.
 
     Constants such as `TABLE["x"]` or `os.O_RDONLY | os.O_CREAT` are values.
@@ -224,7 +228,7 @@ def _signature(
         yield Annotation(node.returns, "return", function=node)
 
 
-def imported_names(tree: ast.Module) -> dict[str, str]:
+def imported_names(tree: ast.Module) -> Imports:
     """Map each imported name to the full name of what it binds."""
     names = {}
     for node in ast.walk(tree):
@@ -239,11 +243,11 @@ def imported_names(tree: ast.Module) -> dict[str, str]:
                 else:
                     top = alias.name.partition(".")[0]
                     names[top] = top
-    return names
+    return MappingProxyType(names)
 
 
 def named_types(
-    node: ast.expr, imports: dict[str, str], *, opaque: frozenset[str] = frozenset()
+    node: ast.expr, imports: Imports, *, opaque: frozenset[str] = frozenset()
 ) -> Iterator[tuple[int, str]]:
     """Yield the line and full name of every type that `node` names.
 
@@ -261,7 +265,7 @@ def named_types(
                 yield from named_types(child, imports, opaque=opaque)
 
 
-def full_name(node: ast.expr, imports: dict[str, str]) -> str:
+def full_name(node: ast.expr, imports: Imports) -> str:
     """Return the dotted name `node` spells, with its first part resolved."""
     if isinstance(node, ast.Attribute):
         return f"{full_name(node.value, imports)}.{node.attr}"
@@ -271,13 +275,13 @@ def full_name(node: ast.expr, imports: dict[str, str]) -> str:
 
 
 def _named_in_subscript(
-    node: ast.Subscript, imports: dict[str, str], opaque: frozenset[str]
+    node: ast.Subscript, imports: Imports, opaque: frozenset[str]
 ) -> Iterator[tuple[int, str]]:
     """Yield the types in `Head[...]`, leaving out arguments that are no types."""
     name = full_name(node.value, imports)
     head = name.rpartition(".")[2]
     is_tuple = isinstance(node.slice, ast.Tuple)
-    arguments = node.slice.elts if is_tuple else [node.slice]
+    arguments = tuple(node.slice.elts) if is_tuple else (node.slice,)
     if head == "Annotated" and _is_refined_object(arguments, imports):
         return
     yield from named_types(node.value, imports)
@@ -289,7 +293,7 @@ def _named_in_subscript(
         yield from named_types(argument, imports, opaque=opaque)
 
 
-def _is_refined_object(arguments: list[ast.expr], imports: dict[str, str]) -> bool:
+def _is_refined_object(arguments: tuple[ast.expr, ...], imports: Imports) -> bool:
     """Whether a validator makes an `object` precise: `Annotated[object, Is[...]]`."""
     return full_name(arguments[0], imports) == "builtins.object" and any(
         not isinstance(argument, ast.Constant) for argument in arguments[1:]

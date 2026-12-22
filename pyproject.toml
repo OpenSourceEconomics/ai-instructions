@@ -57,6 +57,7 @@ per-file-ignores."tests/*" = [
   "CPY001", # Copyright notice
   "INP001", # Test directory without `__init__.py`
 ]
+external = [ "IMM", "PAN" ]  # Codes of the hooks on Python code
 pydocstyle.convention = "google"
 
 [tool.codespell]
@@ -76,3 +77,7 @@ branch = true
 [tool.coverage.report]
 fail_under = 100
 exclude_also = [ 'if __name__ == "__main__":' ]
+
+[tool.dead-code]
+consumers = [ "hooks" ]
+internal = [ "hooks" ]

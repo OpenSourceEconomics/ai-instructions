@@ -24,7 +24,7 @@ def test_main_fails_on_a_file_it_cannot_parse(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], hook
 ):
     (tmp_path / "module.py").write_text("def f(:\n")
-    status = hook.main(["module.py"])
+    status = hook.main(("module.py",))
     assert (status, "could not parse" in capsys.readouterr().out) == (1, True)
 
 
@@ -33,14 +33,14 @@ def test_main_is_silent_without_findings(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], hook
 ):
     (tmp_path / "module.py").write_text("def f(a: int) -> int: ...\n")
-    assert (hook.main(["module.py"]), capsys.readouterr().out) == (0, "")
+    assert (hook.main(("module.py",)), capsys.readouterr().out) == (0, "")
 
 
 def test_main_says_where_and_what_and_how_many(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
     (tmp_path / "module.py").write_text(f"a = 1\n{OBJECT}\n")
-    precise_annotations.main(["module.py"])
+    precise_annotations.main(("module.py",))
     output = capsys.readouterr().out
     assert output.startswith(
         "module.py:2: PAN001 parameter names `object`\n\n1 finding(s). "
@@ -50,7 +50,7 @@ def test_main_says_where_and_what_and_how_many(
 def test_main_works_without_a_pyproject(tmp_path: Path):
     (tmp_path / "pyproject.toml").unlink()
     (tmp_path / "module.py").write_text(OBJECT)
-    assert precise_annotations.main(["module.py"]) == 1
+    assert precise_annotations.main(("module.py",)) == 1
 
 
 @HOOKS
@@ -62,7 +62,7 @@ def test_main_refuses_a_project_that_allows_python_below_3_12(
         f'[project]\nrequires-python = "{requires}"\n'
     )
     with pytest.raises(SystemExit, match="must not allow Python < 3"):
-        hook.main(["module.py"])
+        hook.main(("module.py",))
 
 
 @pytest.mark.parametrize(

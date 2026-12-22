@@ -31,7 +31,7 @@ def report(
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_text(source)
         monkeypatch.chdir(tmp_path)
-        status = hook.main([path])
+        status = hook.main((path,))
         codes = re.findall(
             rf"^{path}:\d+: (\w+)", capsys.readouterr().out, re.MULTILINE
         )

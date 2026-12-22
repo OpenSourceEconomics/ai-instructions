@@ -273,7 +273,34 @@ def test_listed_symlink_out_of_the_repository_is_checked(
     assert "src/linked/core.py:3: unused function 'leftover'" in capsys.readouterr().out
 
 
-def test_main_stops_at_a_symlink_it_would_skip(linked_project: Path):
+@pytest.mark.parametrize("consumers", ['"src", "src/linked"', '"src/linked", "src"'])
+@pytest.mark.parametrize("internal", ["src/linked", "src/real", "src"])
+def test_order_of_consumers_changes_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    consumers: str,
+    internal: str,
+):
+    (tmp_path / "src/real").mkdir(parents=True)
+    (tmp_path / "src/real/core.py").write_text(LEFTOVER)
+    (tmp_path / "src/linked").symlink_to(tmp_path / "src/real")
+    (tmp_path / "pyproject.toml").write_text(
+        f'[tool.dead-code]\nconsumers = [{consumers}]\ninternal = ["{internal}"]\n'
+    )
+    monkeypatch.chdir(tmp_path)
+    status = dead_code.main()
+    assert (status, capsys.readouterr().out.partition("\n")[0]) == (
+        1,
+        "src/linked/core.py:3: unused function 'leftover'",
+    )
+
+
+@pytest.mark.parametrize("folder", [".", "package"])
+def test_main_stops_at_a_symlink_it_would_skip(linked_project: Path, folder: str):
+    outside = linked_project.parent / "outside"
+    (outside / folder).mkdir(exist_ok=True)
+    (outside / "core.py").rename(outside / folder / "core.py")
     (linked_project / "pyproject.toml").write_text(
         '[tool.dead-code]\nconsumers = ["src"]\ninternal = ["src"]\n'
     )
