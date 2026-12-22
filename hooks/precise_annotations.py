@@ -20,6 +20,7 @@ generics without arguments (`dict` for `dict[str, int]`), turn on ty's
 
 `object` is right for a function that accepts every value, but the hook cannot tell that
 from `object` written for want of the real type, so it asks for a reason there as well.
+With a validator, as in `Annotated[object, Is[...]]`, it passes.
 
 Exempt a line with `# noqa: PAN001 - <reason>` for `object` and
 `# noqa: PAN002 - <reason>` for `Any`. A bare `Any` in a signature needs
@@ -38,6 +39,7 @@ from _annotations import (
     full_name,
     imported_names,
     named_types,
+    unquoted,
 )
 from _findings import Finding, Hook, minimum_python, run
 
@@ -132,7 +134,7 @@ def _imprecise(annotation: Annotation, imports: dict[str, str]) -> Iterator[Find
 
 def _shapes(annotation: Annotation, imports: dict[str, str]) -> Iterator[ast.expr]:
     """Yield what stands where a jaxtyping type expects its shape."""
-    for node in ast.walk(annotation.node):
+    for node in ast.walk(unquoted(annotation.node)):
         if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Tuple):
             name = full_name(node.value, imports)
             if name.startswith("jaxtyping.") and name != "jaxtyping.PyTree":

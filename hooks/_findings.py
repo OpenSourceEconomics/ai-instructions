@@ -10,12 +10,15 @@ switch codes off, with the names and the meaning that ruff gives them:
 An entry is a code or the start of one. A pattern is matched against the whole path,
 where `*` also matches `/`, and against the name of the file.
 
-`# noqa: PAN001 - <reason>` exempts one line. An exemption that names a code its line
-does not report is a finding itself, since ruff does not check the codes of other tools.
+`# noqa: PAN001 - <reason>` exempts one line. On the first line of a statement without a
+body, such as a type alias, it exempts the whole statement. An exemption that names a
+code its line does not report is a finding itself, since ruff does not check the codes
+of other tools.
 """
 
 import ast
 import fnmatch
+import functools
 import io
 import re
 import tokenize
@@ -82,16 +85,19 @@ def run(paths: Iterable[str], hook: Hook, *, hint: str) -> int:
 def check(path: Path, hook: Hook) -> tuple[Finding, ...]:
     """Return what `hook` finds in `path` and no comment exempts, in line order."""
     source = path.read_text(encoding="utf-8")
-    found = tuple(hook.find(ast.parse(source), path))
+    tree = ast.parse(source)
     exemptions = _exemptions(source)
-    kept = [
-        finding
-        for finding in found
-        if (exemption := exemptions.get(finding.line)) is None
-        or finding.code not in exemption.codes
-        or not exemption.has_reason
-    ]
-    reported = {(finding.line, finding.code) for finding in found}
+    first_lines = _first_lines(tree)
+    kept = []
+    reported = set()
+    for finding in hook.find(tree, path):
+        lines = {finding.line, first_lines.get(finding.line, finding.line)}
+        reported |= {(line, finding.code) for line in lines}
+        if not any(
+            finding.code in exemptions[line].codes and exemptions[line].has_reason
+            for line in lines & exemptions.keys()
+        ):
+            kept.append(finding)
     family = hook.outdated.rstrip("0123456789")
     kept += [
         Finding(line, hook.outdated, f"`noqa` names {code}, not reported here")
@@ -119,7 +125,23 @@ def minimum_python() -> tuple[int, int] | None:
 def _pyproject() -> dict:
     if not PYPROJECT.is_file():
         return {}
-    return tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    return _parsed(PYPROJECT.read_text(encoding="utf-8"))
+
+
+@functools.cache
+def _parsed(toml: str) -> dict:
+    """Parse `toml` once, however many annotations ask for a setting."""
+    return tomllib.loads(toml)
+
+
+def _first_lines(tree: ast.Module) -> dict[int, int]:
+    """Map each line of a statement without a body to the first line of it."""
+    return {
+        line: node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.stmt) and not hasattr(node, "body")
+        for line in range(node.lineno, node.end_lineno + 1)
+    }
 
 
 def _exemptions(source: str) -> dict[int, Exemption]:
@@ -129,7 +151,8 @@ def _exemptions(source: str) -> dict[int, Exemption]:
         if token.type == tokenize.COMMENT and (noqa := NOQA.search(token.string)):
             exemptions[token.start[0]] = Exemption(
                 codes=frozenset(re.findall(r"[A-Z]+\d+", noqa["codes"])),
-                has_reason=re.match(r"\s+-\s+\S", noqa["rest"]) is not None,
+                has_reason=re.match(r"\s+(?:--?|[\u2013\u2014])\s+\S", noqa["rest"])
+                is not None,
             )
     return exemptions
 

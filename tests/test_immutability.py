@@ -42,6 +42,10 @@ from conftest import Report
         pytest.param("import weakref\nA: weakref.WeakSet[int]", id="weak container"),
         pytest.param("class A(dict[str, int]): ...", id="subclass of a dict"),
         pytest.param(
+            "from typing import TypedDict\nA = TypedDict('A', {'a': int})",
+            id="TypedDict by a call",
+        ),
+        pytest.param(
             "from typing import TypedDict\nclass A(TypedDict):\n    a: list[int]",
             id="TypedDict, reported once",
         ),
@@ -108,6 +112,18 @@ def test_immutability_reports_mutable_container(report: Report, source: str):
         pytest.param(
             "from typing import cast\ndef f(a):\n    return cast('list[int]', a)",
             id="cast to a mutable container",
+        ),
+        pytest.param(
+            "class A:\n    def __deepcopy__(self, memo: dict[int, A]): ...",
+            id="memo of a deep copy",
+        ),
+        pytest.param(
+            "type A = (  # noqa: IMM001 - a reason\n    int\n    | dict[str, int]\n)",
+            id="exception on the first line of a statement",
+        ),
+        pytest.param(
+            "type A = (\n    int\n    | dict[str, int]  # noqa: IMM001 - a reason\n)",
+            id="exception on the line itself",
         ),
         pytest.param("def f():\n    a: list[int] = []", id="local variable"),
         pytest.param("def f(a: type[dict]): ...", id="the class itself"),
@@ -393,6 +409,11 @@ def test_reports_mutable_value_that_lasts(report: Report, source: str):
             id="metadata",
         ),
         pytest.param(
+            "class A:\n    def __init__(self):\n"
+            "        object.__setattr__(self, '__annotations__', {})",
+            id="metadata of a frozen class",
+        ),
+        pytest.param(
             "class A:\n    def __init__(self, b):\n"
             "        self.a, c = 1, []\n        c[0] = 1",
             id="local list in a constructor",
@@ -412,8 +433,11 @@ def test_accepts_value_that_is_immutable_or_local(report: Report, source: str):
         ("int", []),
     ],
 )
-def test_cast_to_immutable_container(report: Report, target: str, expected: list[str]):
-    source = f"from typing import cast\ndef f(a):\n    return cast('{target}', a)"
+@pytest.mark.parametrize("call", ["cast({}, a)", "cast(typ={}, val=a)"])
+def test_cast_to_immutable_container(
+    report: Report, call: str, target: str, expected: list[str]
+):
+    source = f"from typing import cast\ndef f(a):\n    {call.format(repr(target))}"
     assert report(immutability, source) == expected
 
 
@@ -484,6 +508,46 @@ def test_constructor_may_change_its_object(report: Report, name: str):
             "class A:\n    def f():\n        CACHE['b'] = 1", id="without parameters"
         ),
         pytest.param("async def f(a):\n    a.b = 1", id="coroutine"),
+        pytest.param("def f(a):\n    a.flags.writeable = True", id="unlocked array"),
+        pytest.param(
+            "class A:\n    def __init__(self, b):\n"
+            "        self.b = b\n        self.b.c = 1",
+            id="object that a constructor keeps",
+        ),
+        pytest.param("def f(a):\n    a.b = 1\n    a = copy(a)", id="before the copy"),
+        pytest.param(
+            "def f(a):\n    if c:\n        a = copy(a)\n    a.b = 1",
+            id="copy on one path",
+        ),
+        pytest.param(
+            "def f(a):\n    for a in g(a): ...\n    a.b = 1",
+            id="loop that may not run",
+        ),
+        pytest.param(
+            "def f(a):\n    while g():\n        a = copy(a)\n    a.b = 1",
+            id="condition that may not hold",
+        ),
+        pytest.param(
+            "def f(a):\n    try:\n        a = copy(a)\n    except E:\n        pass\n"
+            "    a.b = 1",
+            id="copy that may fail",
+        ),
+        pytest.param(
+            "def f(a):\n    match g():\n        case 1:\n            a = copy(a)\n"
+            "    a.b = 1",
+            id="copy in one case",
+        ),
+        pytest.param(
+            "def f(a):\n    [a for a in g()]\n    a.b = 1",
+            id="same name in a comprehension",
+        ),
+        pytest.param(
+            "def f(a):\n    [setattr(a, 'b', c) for c in g()]",
+            id="within a comprehension",
+        ),
+        pytest.param(
+            "def f(a):\n    if g(a.b(setattr(a, 'c', 1))): ...", id="condition"
+        ),
     ],
 )
 def test_function_must_not_change_foreign_object(report: Report, source: str):
@@ -495,6 +559,38 @@ def test_function_must_not_change_foreign_object(report: Report, source: str):
     [
         pytest.param("b = {}\n    b['c'] = 1", id="own container"),
         pytest.param("a = a.copy()\n    a['b'] = 1", id="copy of a parameter"),
+        pytest.param(
+            "if g():\n        a = copy(a)\n        a.b = 1", id="copy on this path"
+        ),
+        pytest.param(
+            "if g():\n        a = copy(a)\n    else:\n        a = h()\n    a.b = 1",
+            id="copy on every path",
+        ),
+        pytest.param(
+            "if g():\n        return a\n    else:\n        a = h()\n    a.b = 1",
+            id="copy on every path that goes on",
+        ),
+        pytest.param(
+            "if g():\n        return\n    else:\n        raise E\n    a.b = 1",
+            id="never reached",
+        ),
+        pytest.param(
+            "try:\n        a = g()\n    except E:\n        raise\n"
+            "    else:\n        a.b = 1\n    a.b = 1",
+            id="failure that ends the function",
+        ),
+        pytest.param(
+            "try:\n        return\n    finally:\n        a = g()\n        a.b = 1",
+            id="copy in a finally",
+        ),
+        pytest.param(
+            "match a:\n        case [a] if g(a):\n            a.b = 1",
+            id="captured under the same name",
+        ),
+        pytest.param("import a.b\n    a.b.c = 1", id="import"),
+        pytest.param("a.flags.writeable = False", id="locked array"),
+        pytest.param("[setattr(b, 'c', 1) for b in g()]", id="comprehension variable"),
+        pytest.param("while g():\n        a = h()\n        a.b = 1", id="in a loop"),
         pytest.param("for b in g():\n        b.c = 1", id="loop variable"),
         pytest.param("with g() as b:\n        b.c = 1", id="context manager"),
         pytest.param("def b(): ...\n    b.c = 1", id="own function"),
@@ -518,6 +614,21 @@ def test_function_must_not_change_foreign_object(report: Report, source: str):
 )
 def test_function_may_change_what_it_created(report: Report, body: str):
     assert report(immutability, f"def f(a):\n    {body}") == []
+
+
+def test_keyword_arguments_belong_to_the_function(report: Report):
+    source = "def f(**kwargs: int):\n    kwargs['a'] = 1"
+    assert report(immutability, source) == []
+
+
+def test_deep_copy_may_fill_its_memo(report: Report):
+    source = "class A:\n    def __deepcopy__(self, memo):\n        memo[id(self)] = 1"
+    assert report(immutability, source) == []
+
+
+def test_constructor_may_write_to_its_dictionary(report: Report):
+    source = "class A:\n    def __init__(self):\n        self.__dict__['a'] = 1"
+    assert report(immutability, source) == []
 
 
 def test_changes_at_module_level_are_configuration(report: Report):

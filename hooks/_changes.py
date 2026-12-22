@@ -1,14 +1,17 @@
 """Find where the functions of a module change objects.
 
-The analysis stays inside one function and goes by names: an object that the function
-binds to a name itself counts as its own, also if that is a second name for a parameter
-or an element of one.
+The analysis stays inside one function and goes by names: whatever the function binds to
+a name itself counts as its own, also if that is a second name for a parameter or an
+element of one. The local variables of an enclosing function are not its own: a nested
+function that fills one keeps hidden state, just as with `nonlocal`.
 """
 
 import ast
-from collections.abc import Iterator
+import functools
+from collections.abc import Generator, Iterable, Iterator
 from dataclasses import dataclass
 
+_COMPREHENSIONS = (ast.DictComp, ast.GeneratorExp, ast.ListComp, ast.SetComp)
 CONSTRUCTORS = frozenset({"__init__", "__new__", "__post_init__", "__setstate__"})
 
 
@@ -20,6 +23,16 @@ class Function:
     instance: str | None
     """The name of the object whose method this is, or is nested in, if any."""
     is_constructor: bool
+
+    @functools.cached_property
+    def elsewhere(self) -> frozenset[str]:
+        """The names it assigns outside itself, by `global` or `nonlocal`."""
+        return frozenset(
+            name
+            for node in own_nodes(self.node)
+            if isinstance(node, ast.Global | ast.Nonlocal)
+            for name in node.names
+        )
 
 
 @dataclass(frozen=True)
@@ -69,16 +82,15 @@ def changes(function: Function) -> Iterator[Change]:
     What a constructor does to the object it builds is left out, and so is metadata such
     as `__signature__`, which Python keeps in attributes with such names.
     """
-    nodes = tuple(own_nodes(function.node))
-    own = _bound_names(nodes)
-    for node in nodes:
-        for target in _changed(node, function):
-            root = _root(target)
-            if root is None or root in own:
+    own = _stored(function.node.body) - _parameters(function.node)
+    own |= _fresh(function.node)
+    for line, target in _block(function.node.body, own, function):
+        on_instance = _root(target) == function.instance
+        if on_instance and function.is_constructor:
+            if isinstance(_without_dict(target), ast.Name):
                 continue
-            on_instance = root == function.instance
-            if not (on_instance and function.is_constructor):
-                yield Change(node.lineno, ast.unparse(target), on_instance)
+            on_instance = False
+        yield Change(line, ast.unparse(target), on_instance)
 
 
 def attribute_call(
@@ -106,6 +118,137 @@ def attribute_call(
     return None
 
 
+type _Changes = Generator[tuple[int, ast.expr], None, frozenset[str] | None]
+"""Yields line and object of each change; returns the names that are the function's own
+afterwards, or None if execution never gets there."""
+
+
+def _block(
+    statements: list[ast.stmt], own: frozenset[str], function: Function
+) -> _Changes:
+    """Yield the changes in `statements` to objects behind names not in `own`.
+
+    The names are followed in the order of execution: a parameter becomes the function's
+    own once it is bound to something else, on the paths on which that happens.
+    """
+    for statement in statements:
+        after = yield from _statement(statement, own, function)
+        if after is None:
+            return None
+        own = after
+    return own
+
+
+def _statement(node: ast.stmt, own: frozenset[str], function: Function) -> _Changes:
+    match node:
+        case ast.If():
+            follow = _if
+        case ast.For() | ast.AsyncFor() | ast.While():
+            follow = _loop
+        case ast.With() | ast.AsyncWith():
+            follow = _with
+        case ast.Try() | ast.TryStar():
+            follow = _try
+        case ast.Match():
+            follow = _match
+        case _:
+            follow = _simple
+    return (yield from follow(node, own, function))
+
+
+def _simple(node: ast.stmt, own: frozenset[str], function: Function) -> _Changes:
+    """Follow a statement without a body, or the definition of a function or class."""
+    is_definition = isinstance(
+        node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+    )
+    if not is_definition and not _is_freezing(node):
+        yield from _expression(node, own, function)
+    if isinstance(node, ast.Return | ast.Raise | ast.Break | ast.Continue):
+        return None
+    return own | _stored([node])
+
+
+def _if(node: ast.If, own: frozenset[str], function: Function) -> _Changes:
+    yield from _expression(node.test, own, function)
+    end = yield from _block(node.body, own, function)
+    other_end = yield from _block(node.orelse, own, function)
+    return _on_every_path([end, other_end])
+
+
+def _with(
+    node: ast.With | ast.AsyncWith, own: frozenset[str], function: Function
+) -> _Changes:
+    for item in node.items:
+        yield from _expression(item, own, function)
+    return (yield from _block(node.body, own | _stored(node.items), function))
+
+
+def _loop(
+    node: ast.For | ast.AsyncFor | ast.While, own: frozenset[str], function: Function
+) -> _Changes:
+    """Follow a loop, whose body may not run at all."""
+    in_body = own
+    if isinstance(node, ast.While):
+        yield from _expression(node.test, own, function)
+    else:
+        yield from _expression(node.iter, own, function)
+        yield from _expression(node.target, own, function)
+        in_body = own | _stored([node.target])
+    yield from _block(node.body, in_body, function)
+    yield from _block(node.orelse, own, function)
+    return own
+
+
+def _try(
+    node: ast.Try | ast.TryStar, own: frozenset[str], function: Function
+) -> _Changes:
+    """Follow a `try`; its handlers may start before anything in it happened."""
+    end = yield from _block(node.body, own, function)
+    if end is not None:
+        end = yield from _block(node.orelse, end, function)
+    ends = [end]
+    for handler in node.handlers:
+        caught = own | ({handler.name} if handler.name else set())
+        ends.append((yield from _block(handler.body, caught, function)))
+    final = yield from _block(node.finalbody, own, function)
+    end = _on_every_path(ends)
+    return None if final is None or end is None else end | final
+
+
+def _match(node: ast.Match, own: frozenset[str], function: Function) -> _Changes:
+    """Follow a `match`, of which no case may apply."""
+    yield from _expression(node.subject, own, function)
+    ends = [own]
+    for case in node.cases:
+        in_case = own | _stored([case.pattern])
+        if case.guard is not None:
+            yield from _expression(case.guard, in_case, function)
+        ends.append((yield from _block(case.body, in_case, function)))
+    return _on_every_path(ends)
+
+
+def _on_every_path(ends: list[frozenset[str] | None]) -> frozenset[str] | None:
+    """Return the names that are the function's own whichever path was taken."""
+    reached = [end for end in ends if end is not None]
+    return frozenset.intersection(*reached) if reached else None
+
+
+def _expression(
+    node: ast.AST, own: frozenset[str], function: Function
+) -> Iterator[tuple[int, ast.expr]]:
+    """Yield line and object of each change in a statement without a body."""
+    if isinstance(node, ast.AnnAssign) and node.value is None:
+        return
+    if isinstance(node, _COMPREHENSIONS):
+        own |= _stored(part.target for part in node.generators)
+    for target in _changed(node, function):
+        root = _root(target)
+        if root is not None and (root not in own or root in function.elsewhere):
+            yield node.lineno, target
+    for child in ast.iter_child_nodes(node):
+        yield from _expression(child, own, function)
+
+
 def _changed(node: ast.AST, function: Function) -> Iterator[ast.expr]:
     """Yield the object that `node` itself changes, if any."""
     if isinstance(node, ast.Attribute | ast.Subscript):
@@ -118,27 +261,66 @@ def _changed(node: ast.AST, function: Function) -> Iterator[ast.expr]:
             yield target
 
 
-def _bound_names(nodes: tuple[ast.AST, ...]) -> frozenset[str]:
-    """Return the names that the statements `nodes` bind in their own function.
+def _is_freezing(node: ast.stmt) -> bool:
+    """Whether `node` is `x.flags.writeable = False`, which only locks an array."""
+    return (
+        isinstance(node, ast.Assign)
+        and ast.unparse(node.targets[0]).endswith(".flags.writeable")
+        and ast.unparse(node.value) == "False"
+    )
 
-    `x += 1` does not count: it changes a mutable `x` in place.
+
+def _stored(nodes: Iterable[ast.AST]) -> frozenset[str]:
+    """Return the names that `nodes` bind in their own function.
+
+    A comprehension has a scope of its own, and `x += 1` changes a mutable `x` in place.
     """
-    augmented = {id(node.target) for node in nodes if isinstance(node, ast.AugAssign)}
-    bound: set[str] = set()
-    elsewhere: set[str] = set()
-    for node in nodes:
+    names: set[str] = set()
+    pending = list(nodes)
+    while pending:
+        node = pending.pop()
         match node:
-            case ast.Name(id=name, ctx=ast.Store()) if id(node) not in augmented:
-                bound.add(name)
-            case ast.Global(names=names) | ast.Nonlocal(names=names):
-                elsewhere.update(names)
-            case ast.FunctionDef(name=name) | ast.ClassDef(name=name):
-                bound.add(name)
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+                names.add(node.name)
+                continue
+            case ast.comprehension():
+                continue
+            case ast.AugAssign():
+                pending.append(node.value)
+                continue
+            case ast.Name(id=name, ctx=ast.Store()):
+                names.add(name)
             case ast.MatchAs(name=str(name)) | ast.MatchStar(name=str(name)):
-                bound.add(name)
+                names.add(name)
             case ast.ExceptHandler(name=str(name)) | ast.MatchMapping(rest=str(name)):
-                bound.add(name)
-    return frozenset(bound - elsewhere)
+                names.add(name)
+            case ast.alias():
+                names.add((node.asname or node.name).partition(".")[0])
+        pending += ast.iter_child_nodes(node)
+    return frozenset(names)
+
+
+def _parameters(node: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
+    return frozenset(
+        part.arg for part in ast.walk(node.args) if isinstance(part, ast.arg)
+    )
+
+
+def _fresh(node: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
+    """Return the parameters that a function may change.
+
+    Python builds the dictionary of `**kwargs` anew for each call, and the `memo` of
+    `__deepcopy__` is there to be filled.
+    """
+    if node.name == "__deepcopy__":
+        return frozenset(argument.arg for argument in node.args.args[1:])
+    return frozenset({node.args.kwarg.arg} if node.args.kwarg else ())
+
+
+def _without_dict(node: ast.expr) -> ast.expr:
+    """Return `x` for `x.__dict__`, whose items are the attributes of `x`."""
+    is_dict = isinstance(node, ast.Attribute) and node.attr == "__dict__"
+    return node.value if is_dict else node
 
 
 def _root(node: ast.expr) -> str | None:

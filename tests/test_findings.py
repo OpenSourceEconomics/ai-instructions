@@ -1,5 +1,6 @@
 """What the hooks on Python code share: exemptions, settings and output."""
 
+import tomllib
 from pathlib import Path
 
 import immutability
@@ -57,6 +58,8 @@ def test_main_works_without_a_pyproject(tmp_path: Path):
     [
         pytest.param("noqa: PAN001 - any value", [], id="reason"),
         pytest.param("noqa: PAN001, ANN401 - any value", [], id="several codes"),
+        pytest.param("noqa: PAN001 -- any value", [], id="two hyphens"),
+        pytest.param("noqa: PAN001 \N{EM DASH} any value", [], id="long dash"),
         pytest.param("noqa: PAN001", ["PAN001"], id="no reason"),
         pytest.param("noqa: PAN001 any value", ["PAN001"], id="no dash"),
         pytest.param("noqa", ["PAN001"], id="no code"),
@@ -106,3 +109,20 @@ def test_settings_switch_codes_off(report: Report, settings: str, expected: list
 def test_settings_with_an_unknown_code_are_refused(report: Report):
     with pytest.raises(SystemExit, match="unknown code 'PAN9'"):
         report(precise_annotations, OBJECT, settings=f'{TABLE}ignore = ["PAN9"]')
+
+
+def test_settings_are_parsed_once_for_many_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    names = [f"module_{number}.py" for number in range(3)]
+    for name in names:
+        (tmp_path / name).write_text("def f(a: tuple[int, ...]) -> int: ...\n" * 3)
+    parsed = []
+    parse = tomllib.loads
+    monkeypatch.setattr(
+        tomllib, "loads", lambda text: parsed.append(text) or parse(text)
+    )
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "parsed-once"\nrequires-python = ">=3.15"\n'
+    )
+    assert (immutability.main(names), len(parsed)) == (0, 1)

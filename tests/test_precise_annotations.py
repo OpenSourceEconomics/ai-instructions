@@ -37,6 +37,16 @@ SHAPED = "from jax import Array\nfrom jaxtyping import Float, PyTree\n"
         pytest.param(
             "from typing import Any, cast\na = cast('Any', 1)", "PAN002", id="cast"
         ),
+        pytest.param(
+            "from typing import cast\na = cast(typ=object, val=1)",
+            "PAN001",
+            id="cast with keywords",
+        ),
+        pytest.param(
+            "from typing import Annotated\ntype A = Annotated[object, 'any value']",
+            "PAN001",
+            id="object with a description",
+        ),
     ],
 )
 def test_reports_imprecise_type(report: Report, source: str, expected: str):
@@ -70,6 +80,13 @@ def test_reports_imprecise_type(report: Report, source: str, expected: str):
             id="precise TypeVar",
         ),
         pytest.param("a = cast()\nb = cast(1, 2)", id="another function named cast"),
+        pytest.param(
+            "from typing import Annotated\ntype A = Annotated[object, Is[check]]",
+            id="object with a validator",
+        ),
+        pytest.param(
+            SHAPED + "def f(a: PyTree[int, 'object']): ...", id="name of a tree"
+        ),
     ],
 )
 def test_accepts_precise_type(report: Report, source: str):
@@ -81,6 +98,11 @@ def test_accepts_precise_type(report: Report, source: str):
     [
         pytest.param("Names = tuple[str, ...]", id="assignment"),
         pytest.param("Name = str | int", id="union"),
+        pytest.param("Name = 'Other' | None", id="union with a quoted type"),
+        pytest.param(
+            "import numpy as np\nName = T | np.ndarray", id="union with an array"
+        ),
+        pytest.param("from a import b\nName = b[int]", id="imported generic"),
         pytest.param(
             "from typing import TypeAlias\nName: TypeAlias = str", id="TypeAlias"
         ),
@@ -97,11 +119,21 @@ def test_reports_alias_without_the_type_statement(report: Report, source: str):
         pytest.param("type Names = tuple[str, ...]", id="type statement"),
         pytest.param("FIRST = names[0]\nfirst = names[0]", id="subscripted value"),
         pytest.param("Total = a + b", id="sum"),
+        pytest.param("Name = TABLE['x']", id="lookup"),
+        pytest.param("import os\nMode = os.O_RDONLY | os.O_CREAT", id="flags"),
+        pytest.param("Mode = f() | 1", id="values"),
+        pytest.param("Name = other", id="another name"),
         pytest.param("def f():\n    Name = names[0]", id="local variable"),
     ],
 )
 def test_accepts_what_is_no_old_alias(report: Report, source: str):
     assert report(precise_annotations, source) == []
+
+
+@pytest.mark.parametrize("value", ["Any", "object"])
+def test_alias_of_anything_is_imprecise_as_well(report: Report, value: str):
+    codes = report(precise_annotations, f"{ANY}Json = {value}")
+    assert codes == ["PAN001" if value == "object" else "PAN002", "PAN003"]
 
 
 def test_old_alias_passes_where_python_may_lack_the_type_statement(report: Report):
@@ -144,6 +176,7 @@ def test_reports_exactly_the_shapes_that_ruff_unquotes(report: Report, tmp_path:
         pytest.param("type Vector = Float[Array, ...]", id="in an alias"),
         pytest.param("class A:\n    a: Float[Array, 'n']", id="attribute"),
         pytest.param("def f() -> Float[Array, 'n']: ...", id="return"),
+        pytest.param("def f(a: \"Float[Array, 'n']\"): ...", id="in quotes"),
     ],
 )
 def test_reports_shape_that_breaks(report: Report, source: str):

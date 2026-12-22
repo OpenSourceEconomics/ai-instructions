@@ -6,6 +6,7 @@ the builtin.
 """
 
 import ast
+import builtins
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -13,6 +14,9 @@ from dataclasses import dataclass
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
+_CAP_WORDS = re.compile(r"_*[A-Z]\w*[a-z]\w*")
+_CONSTANT = re.compile(r"_*[A-Z][A-Z0-9_]+")
+_ANYTHING = frozenset({"builtins.object", "typing.Any", "typing_extensions.Any"})
 TYPED_DICT = frozenset({"typing.TypedDict", "typing_extensions.TypedDict"})
 
 
@@ -80,7 +84,9 @@ def _annotations_of(
             yield from (Annotation(base, "class base") for base in bases)
         case ast.AnnAssign():
             yield _variable(node, scope)
-        case ast.Assign() if scope.kind == "module variable" and _is_alias(node):
+        case ast.Assign() if scope.kind == "module variable" and _is_alias(
+            node, imports
+        ):
             is_public = _is_public(ast.unparse(node.targets[0]))
             yield Annotation(
                 node.value, "type alias", old_alias=node, takes_input=is_public
@@ -144,10 +150,13 @@ def _is_public(name: str) -> bool:
 
 
 def _call(node: ast.Call, imports: dict[str, str]) -> Iterator[Annotation]:
-    """Yield the types that a call of `cast`, `TypeVar` or `NewType` names."""
+    """Yield the types that a call of `cast`, `TypeVar` and the like names."""
     function = full_name(node.func, imports)
-    if function in {"typing.cast", "typing_extensions.cast"} and node.args:
-        yield Annotation(node.args[0], "cast")
+    if function in {"typing.cast", "typing_extensions.cast"}:
+        named = [keyword.value for keyword in node.keywords if keyword.arg == "typ"]
+        yield from (Annotation(part, "cast") for part in [*node.args[:1], *named])
+    elif function in TYPED_DICT:
+        yield Annotation(node.func, "class base")
     elif function in {"typing.TypeVar", "typing_extensions.TypeVar"}:
         for part in node.args[1:]:
             yield Annotation(part, "type parameter")
@@ -158,20 +167,38 @@ def _call(node: ast.Call, imports: dict[str, str]) -> Iterator[Annotation]:
         yield from (Annotation(part, "type alias") for part in node.args[1:])
 
 
-def _is_alias(node: ast.Assign) -> bool:
+def _is_alias(node: ast.Assign, imports: dict[str, str]) -> bool:
     """Whether a module-level assignment defines a type alias: `Name = dict[...]`."""
     target = node.targets[0]
-    return (
-        isinstance(target, ast.Name)
-        and re.fullmatch(r"_*[A-Z]\w*[a-z]\w*", target.id) is not None
-        and (
-            isinstance(node.value, ast.Subscript)
-            or (
-                isinstance(node.value, ast.BinOp)
-                and isinstance(node.value.op, ast.BitOr)
-            )
-        )
+    if not isinstance(target, ast.Name) or not _CAP_WORDS.fullmatch(target.id):
+        return False
+    if isinstance(node.value, ast.Name | ast.Attribute):
+        return full_name(node.value, imports) in _ANYTHING
+    return isinstance(node.value, ast.Subscript | ast.BinOp) and (
+        _reads_as_type(node.value, imports)
     )
+
+
+def _reads_as_type(node: ast.expr, imports: dict[str, str]) -> bool:
+    """Whether `node` has the form of a type and not of a value.
+
+    Constants such as `TABLE["x"]` or `os.O_RDONLY | os.O_CREAT` are values.
+    """
+    match node:
+        case ast.BinOp(left=left, op=ast.BitOr(), right=right):
+            return _reads_as_type(left, imports) and _reads_as_type(right, imports)
+        case ast.Subscript(value=value):
+            return _reads_as_type(value, imports)
+        case ast.Constant(value=value):
+            return value is None or isinstance(value, str)
+        case ast.Attribute(attr=name):
+            return not _CONSTANT.fullmatch(name)
+        case ast.Name(id=name):
+            is_builtin = isinstance(getattr(builtins, name, None), type)
+            is_named_like_one = _CAP_WORDS.fullmatch(name) or len(name) == 1
+            is_imported = name in imports and not _CONSTANT.fullmatch(name)
+            return bool(is_builtin or is_named_like_one or is_imported)
+    return False
 
 
 def _signature(
@@ -224,23 +251,10 @@ def named_types(
     """
     if isinstance(node, ast.Name | ast.Attribute):
         yield node.lineno, full_name(node, imports)
-    elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-        try:
-            inner = ast.parse(node.value.strip(), mode="eval").body
-        except SyntaxError:
-            return  # a jaxtyping shape such as "n_obs n_states"
-        for _, name in named_types(inner, imports, opaque=opaque):
-            yield node.lineno, name
+    elif (inner := unquoted(node)) is not node:
+        yield from named_types(inner, imports, opaque=opaque)
     elif isinstance(node, ast.Subscript):
-        yield from named_types(node.value, imports)
-        head = full_name(node.value, imports).rpartition(".")[2]
-        arguments = (
-            node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
-        )
-        if head in {"Literal", "type", "Type"} | opaque:
-            return  # values, or a class rather than its instances
-        for argument in arguments[:1] if head == "Annotated" else arguments:
-            yield from named_types(argument, imports, opaque=opaque)
+        yield from _named_in_subscript(node, imports, opaque)
     else:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.expr):
@@ -254,3 +268,43 @@ def full_name(node: ast.expr, imports: dict[str, str]) -> str:
     if isinstance(node, ast.Name):
         return imports.get(node.id, f"builtins.{node.id}")
     return ""
+
+
+def _named_in_subscript(
+    node: ast.Subscript, imports: dict[str, str], opaque: frozenset[str]
+) -> Iterator[tuple[int, str]]:
+    """Yield the types in `Head[...]`, leaving out arguments that are no types."""
+    name = full_name(node.value, imports)
+    head = name.rpartition(".")[2]
+    is_tuple = isinstance(node.slice, ast.Tuple)
+    arguments = node.slice.elts if is_tuple else [node.slice]
+    if head == "Annotated" and _is_refined_object(arguments, imports):
+        return
+    yield from named_types(node.value, imports)
+    if head in {"Literal", "type", "Type"} | opaque:
+        return  # values, or a class rather than its instances
+    if head == "Annotated" or name.startswith("jaxtyping."):
+        arguments = arguments[:1]  # then come metadata or a shape
+    for argument in arguments:
+        yield from named_types(argument, imports, opaque=opaque)
+
+
+def _is_refined_object(arguments: list[ast.expr], imports: dict[str, str]) -> bool:
+    """Whether a validator makes an `object` precise: `Annotated[object, Is[...]]`."""
+    return full_name(arguments[0], imports) == "builtins.object" and any(
+        not isinstance(argument, ast.Constant) for argument in arguments[1:]
+    )
+
+
+def unquoted(node: ast.expr) -> ast.expr:
+    """Return the type that a quoted annotation spells, `node` itself if it is none."""
+    if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+        return node
+    try:
+        inner = ast.parse(node.value.strip(), mode="eval").body
+    except SyntaxError:
+        return node  # a jaxtyping shape such as "n_obs n_states"
+    for part in ast.walk(inner):
+        if isinstance(part, ast.expr):
+            part.lineno = node.lineno
+    return inner

@@ -31,7 +31,10 @@ Whether anything changes later:
   `__post_init__` and `__setstate__`;
 - `IMM008`: a function that changes an object it did not create: a parameter or a name
   from outside, by `x.a = ...`, `x[...] = ...`, `del`, `setattr` or
-  `object.__setattr__`;
+  `object.__setattr__`. A parameter becomes the function's own once it is bound to
+  something else, such as a copy. A local variable of an enclosing function stays
+  foreign, since filling it is hidden state, as with `nonlocal`. Locking an array by
+  `x.flags.writeable = False` passes;
 - `IMM009`: `nonlocal`. ruff's PLW0603 reports `global`.
 
 - `IMM010`: a `# noqa` that names an `IMM` code its line does not report.
@@ -72,6 +75,7 @@ from _annotations import (
     full_name,
     imported_names,
     named_types,
+    unquoted,
 )
 from _changes import (
     Function,
@@ -187,7 +191,11 @@ HOOK = Hook(
 def _containers(
     annotation: Annotation, imports: Imports, *, is_input: bool
 ) -> Iterator[Finding]:
-    if annotation.kind in {"local variable", "cast", "TypedDict field"}:
+    function = annotation.function
+    if annotation.kind in {"local variable", "cast", "TypedDict field"} or (
+        # the copy protocol fixes the type of `memo`
+        annotation.kind == "parameter" and function.name == "__deepcopy__"
+    ):
         return
     names = list(named_types(annotation.node, imports))
     if annotation.kind == "class base":
@@ -285,8 +293,9 @@ def _instance_values(
             if _is_instance(target.value, function) and not is_dunder(target.attr):
                 yield node, node.value
     elif (call := attribute_call(node, function)) is not None:
-        target, _, value = call
-        if value is not None and _is_instance(target, function):
+        target, name, value = call
+        is_metadata = isinstance(name, ast.Constant) and is_dunder(str(name.value))
+        if value is not None and _is_instance(target, function) and not is_metadata:
             yield node, value
 
 
@@ -346,11 +355,7 @@ def _changes(tree: ast.Module) -> Iterator[Finding]:
 
 def _outermost(node: ast.expr, imports: Imports) -> str:
     """Return the full name of a type without its arguments."""
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        try:
-            node = ast.parse(node.value.strip(), mode="eval").body
-        except SyntaxError:
-            return ""
+    node = unquoted(node)
     return full_name(node.value if isinstance(node, ast.Subscript) else node, imports)
 
 
