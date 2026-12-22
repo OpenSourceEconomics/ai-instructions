@@ -621,6 +621,101 @@ def test_keyword_arguments_belong_to_the_function(report: Report):
     assert report(immutability, source) == []
 
 
+_HELPER = "    def _fill(self):\n        self.x = 1\n"
+_BUILDS = "    def __init__(self):\n        self._fill()\n"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("class A:\n" + _BUILDS + _HELPER, id="one constructor"),
+        pytest.param(
+            "class A:\n"
+            + _BUILDS
+            + "    def __setstate__(self, state):\n        self._fill()\n"
+            + _HELPER,
+            id="two constructors",
+        ),
+        pytest.param(
+            "class A:\n    def __init__(self):\n        self._start()\n"
+            "    def _start(self):\n        self._fill()\n" + _HELPER,
+            id="through another helper",
+        ),
+        pytest.param(
+            "class A:\n" + _BUILDS + "    def _fill(self):\n"
+            "        self.x = 1\n        self._fill()",
+            id="calls itself",
+        ),
+        pytest.param(
+            "class A:\n" + _BUILDS + _HELPER + "class B:\n" + _BUILDS + _HELPER,
+            id="same name in two classes",
+        ),
+    ],
+)
+def test_helper_of_constructors_may_change_its_object(report: Report, source: str):
+    assert report(immutability, source) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("class A:\n" + _HELPER, id="never called"),
+        pytest.param(
+            "class A:\n    def __init__(self):\n        self.fill()\n"
+            "    def fill(self):\n        self.x = 1",
+            id="public",
+        ),
+        *(
+            pytest.param("class A:\n" + _BUILDS + _HELPER + more, id=name)
+            for name, more in {
+                "called by another method": (
+                    "    def solve(self):\n        self._fill()"
+                ),
+                "not called but passed on": (
+                    "    def solve(self):\n        return self._fill"
+                ),
+                "called on another object": (
+                    "    def solve(self, other):\n        other._fill()"
+                ),
+                "called by a function": "def solve(a):\n    a._fill()",
+                "called by a subclass": (
+                    "class B(A):\n    def solve(self):\n        self._fill()"
+                ),
+                "second name": "    fill = _fill",
+                "called by an unused method that calls itself": (
+                    "    def _loop(self):\n        self._loop()\n        self._fill()"
+                ),
+                "same name in a class that uses it later": (
+                    "class B:\n    def solve(self):\n        self._fill()\n" + _HELPER
+                ),
+            }.items()
+        ),
+        *(
+            pytest.param(
+                f"class A:\n    def __init__(self):\n{body}\n" + _HELPER, id=name
+            )
+            for name, body in {
+                "called by a lambda": "        run(lambda: self._fill())",
+                "called by a nested function": (
+                    "        def later():\n            self._fill()\n        run(later)"
+                ),
+            }.items()
+        ),
+    ],
+)
+def test_other_method_must_not_change_its_object(report: Report, source: str):
+    assert report(immutability, source) == ["IMM007"]
+
+
+def test_helpers_that_only_call_each_other_are_no_construction(report: Report):
+    source = (
+        "class A:\n"
+        "    def _a(self):\n        self.x = 1\n        self._b()\n"
+        "    def _b(self):\n        self.y = 1\n        self._a()"
+    )
+    assert report(immutability, source) == ["IMM007", "IMM007"]
+
+
 @pytest.mark.parametrize("parameters", ["self, memo", "self, memo, /"])
 def test_deep_copy_may_fill_its_memo(report: Report, parameters: str):
     source = f"class A:\n    def __deepcopy__({parameters}):\n        memo[1] = self"

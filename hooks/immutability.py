@@ -28,7 +28,9 @@ Whether the values keep it:
 Whether anything changes later:
 
 - `IMM007`: a method that changes its own object, other than `__init__`, `__new__`,
-  `__post_init__` and `__setstate__`;
+  `__post_init__` and `__setstate__`. A private method counts as part of these if the
+  file calls it on `self` in one of them, or in another such method, and uses it nowhere
+  else;
 - `IMM008`: a function that changes an object it did not create: a parameter or a name
   from outside, by `x.a = ...`, `x[...] = ...`, `del`, `setattr` or
   `object.__setattr__`. A parameter becomes the function's own once it is bound to

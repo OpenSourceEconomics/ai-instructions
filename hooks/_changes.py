@@ -47,20 +47,90 @@ class Change:
 
 def functions(tree: ast.Module) -> Iterator[Function]:
     """Yield every function in `tree`, the nested ones included."""
-    pending: list[tuple[ast.AST, bool, str | None]] = [(tree, False, None)]
+    constructors = _constructors(tree)
+    pending: list[tuple[ast.AST, ast.ClassDef | None, str | None]] = [
+        (tree, None, None)
+    ]
     while pending:
-        node, is_class_body, instance = pending.pop()
+        node, owner, instance = pending.pop()
         if isinstance(node, ast.ClassDef):
-            is_class_body, instance = True, None
+            owner, instance = node, None
         elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            if is_class_body:
+            if owner is not None:
                 instance = _first_parameter(node)
-            is_constructor = is_class_body and node.name in CONSTRUCTORS
+            is_constructor = owner is not None and node.name in constructors[owner]
             yield Function(node, instance, is_constructor=is_constructor)
-            is_class_body = False
-        pending += [
-            (child, is_class_body, instance) for child in ast.iter_child_nodes(node)
-        ]
+            owner = None
+        pending += [(child, owner, instance) for child in ast.iter_child_nodes(node)]
+
+
+def _constructors(tree: ast.Module) -> dict[ast.ClassDef, frozenset[str]]:
+    """Return the methods of each class that run only while an object is built.
+
+    Next to the constructors, these are the private methods that only they, or other
+    such methods, call. Any other use of the name in the module rules a method out.
+    """
+    nodes = list(ast.walk(tree))
+    callers: dict[ast.ClassDef, dict[str, set[str | None]]] = {}
+    seen: set[ast.AST] = set()
+    for owner in nodes:
+        if isinstance(owner, ast.ClassDef):
+            callers[owner], uses = _callers(owner)
+            seen |= uses
+    for node in nodes:
+        if isinstance(node, ast.Attribute) and node not in seen:
+            for by_name in callers.values():
+                by_name.get(node.attr, set()).add(None)
+    return {owner: _only_building(by_name) for owner, by_name in callers.items()}
+
+
+def _callers(owner: ast.ClassDef) -> tuple[dict[str, set[str | None]], set[ast.AST]]:
+    """Return who calls each method of `owner` on its own object, and those uses.
+
+    None stands for a use that may run at any time, such as a call in a lambda.
+    """
+    body = list(own_nodes(owner))
+    methods = [
+        node
+        for node in body
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    ]
+    callers: dict[str, set[str | None]] = {method.name: set() for method in methods}
+    uses: set[ast.AST] = set()
+    for node in body:
+        if isinstance(node, ast.Name):
+            callers.get(node.id, set()).add(None)
+    for method in methods:
+        instance = _first_parameter(method)
+        own = list(own_nodes(method))
+        lambdas = [node for node in own if isinstance(node, ast.Lambda)]
+        later = {inner for node in lambdas for inner in ast.walk(node)}
+        called = {
+            node.func
+            for node in own
+            if isinstance(node, ast.Call) and node not in later
+        }
+        for node in ast.walk(method):
+            match node:
+                case ast.Attribute(value=ast.Name(id=name), attr=attribute) if (
+                    name == instance and attribute in callers
+                ):
+                    uses.add(node)
+                    callers[attribute].add(method.name if node in called else None)
+    return callers, uses
+
+
+def _only_building(callers: dict[str, set[str | None]]) -> frozenset[str]:
+    """Return the constructors and the private methods that run only within them."""
+    private = {name for name in callers if name.startswith("_") and not is_dunder(name)}
+    while True:
+        reached: set[str] = set(CONSTRUCTORS)
+        while more := {n for n in private - reached if callers[n] & reached}:
+            reached |= more
+        kept = {name for name in private & reached if callers[name] <= reached}
+        if kept == private:
+            return CONSTRUCTORS | private
+        private = kept
 
 
 def own_nodes(node: ast.AST) -> Iterator[ast.AST]:
