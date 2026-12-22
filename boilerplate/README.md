@@ -654,6 +654,28 @@ name = "pytest_*"
 reason = "pytest hook implementations, called by the plugin manager by name."
 ```
 
+pytask collects tasks by name, too. One entry covers a whole project, since `*` also
+matches `/`; whatever the tasks call counts as used:
+
+```toml
+[[tool.dead-code.allow]]
+path = "*/task_*.py"
+name = "task_*"
+reason = "pytask collects these functions by name."
+```
+
+A repository whose functions are called from other repositories cannot be checked on its
+own. If a workspace holds all of them as submodules, configure the hook there and list
+the directories of each one. Add `always_run: true` to the hook, since a commit in the
+workspace never contains a submodule's Python files:
+
+```toml
+[tool.dead-code]
+consumers = [ "project-model/src", "project-post/src" ]
+internal = [ "project-model/src", "project-post/src" ]
+tests = [ "project-model/tests", "project-post/tests" ]
+```
+
 On a codebase that never ran it, expect a long first report; work it down before adding
 the hook rather than starting with a wholesale allowlist.
 

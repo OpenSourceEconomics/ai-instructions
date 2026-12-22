@@ -141,6 +141,65 @@ def test_main_refuses_and_says_what(run: Run, more: dict[str, str], message: str
     assert (status, message in output) == (1, True)
 
 
+TWO_REPOSITORIES = {
+    "pyproject.toml": """[tool.dead-code]
+consumers = ["model/src", "post/src"]
+internal = ["model/src", "post/src"]
+tests = ["model/tests", "post/tests"]
+
+[[tool.dead-code.allow]]
+path = "*/task_*.py"
+name = "task_*"
+reason = "pytask collects these functions by name."
+""",
+    "model/src/model/core.py": "def solve():\n    return 1\n",
+    "post/src/post/figures/task_plot.py": (
+        "from model.core import solve\n\n\ndef task_plot():\n    solve()\n"
+    ),
+    "model/tests/test_core.py": "def test_solve():\n    pass\n",
+    "post/tests/test_plot.py": "def test_plot():\n    pass\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("more", "expected"),
+    [
+        pytest.param({}, (0, ""), id="used by the other repository"),
+        pytest.param(
+            {
+                "model/src/model/core.py": LEFTOVER,
+                "post/tests/test_plot.py": "\n\ndef helper():\n    pass\n",
+            },
+            (
+                1,
+                (
+                    "model/src/model/core.py:5: unused function 'leftover'\n"
+                    "post/tests/test_plot.py:5: unused function 'helper'\n"
+                ),
+            ),
+            id="unused in a package and in the second test directory",
+        ),
+    ],
+)
+def test_workspace_of_several_repositories(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    more: dict[str, str],
+    expected: tuple[int, str],
+):
+    for name, text in TWO_REPOSITORIES.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text + more.get(name, ""))
+    monkeypatch.chdir(tmp_path)
+    status = dead_code.main()
+    assert (status, capsys.readouterr().out.partition("\n\n")[0]) == (
+        expected[0],
+        expected[1].rstrip("\n"),
+    )
+
+
 @pytest.mark.parametrize(
     ("more", "message"),
     [

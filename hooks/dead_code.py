@@ -8,7 +8,7 @@ Configured in the project's `pyproject.toml`:
 consumers = ["src", "docs"]  # code whose uses count, besides the tests
 internal = ["src/_project/"]  # report every unused definition here
 public = ["src/project/"]  # report only `_`-private unused definitions here
-tests = "tests"  # optional; the default is "tests"
+tests = "tests"  # optional; one directory or a list; the default is "tests"
 registering-decorators = ["@rule", "@app.*"]  # optional; globs
 
 [[tool.dead-code.allow]]
@@ -40,9 +40,12 @@ A definition inside a `with pytest.raises(...)` or `with pytest.warns(...)` bloc
 not reported: defining it is the test, since the decorator or class body is what raises.
 
 Any other use that vulture cannot see, such as a protocol method called through an
-instance it cannot type or a pytest hook, is declared as an `allow` entry with its
-reason. An entry that no longer matches anything is itself a violation,
+instance it cannot type, a pytest hook or a pytask task, is declared as an `allow` entry
+with its reason. An entry that no longer matches anything is itself a violation,
 so the allowlist cannot outlive the code it excuses.
+
+Repositories that call each other's code are checked together, in the workspace that
+holds them: list the `src` and `tests` directories of all of them.
 """
 
 import ast
@@ -69,8 +72,8 @@ class Config:
     """Path prefixes under which every unused definition is reported."""
     public: tuple[str, ...]
     """Path prefixes under which only `_`-private unused definitions are reported."""
-    tests: str
-    """The test directory."""
+    tests: tuple[str, ...]
+    """The test directories."""
     registering_decorators: tuple[str, ...]
     """Globs of decorators whose targets count as used."""
     allow: tuple["AllowEntry", ...]
@@ -135,11 +138,12 @@ def load_config(*, path: Path) -> Config:
         raise SystemExit(msg)
     table = table["dead-code"]
     _fail_if_nothing_in_scope(table=table, path=path)
+    tests = table.get("tests", "tests")
     return Config(
         consumers=tuple(table.get("consumers", ["src"])),
         internal=tuple(table.get("internal", [])),
         public=tuple(table.get("public", [])),
-        tests=table.get("tests", "tests"),
+        tests=(tests,) if isinstance(tests, str) else tuple(tests),
         registering_decorators=tuple(table.get("registering-decorators", [])),
         allow=tuple(_allow_entry(entry) for entry in table.get("allow", [])),
     )
@@ -166,7 +170,7 @@ def find_orphans(*, root: Path, config: Config) -> list[Orphan]:
     """Return every orphaned definition under `root`, test-only ones marked."""
     without_tests = _unused(root=root, paths=config.consumers, config=config)
     with_tests = set(
-        _unused(root=root, paths=(*config.consumers, config.tests), config=config)
+        _unused(root=root, paths=(*config.consumers, *config.tests), config=config)
     )
     orphans = [
         Orphan(
@@ -182,7 +186,7 @@ def find_orphans(*, root: Path, config: Config) -> list[Orphan]:
     orphans.extend(
         Orphan(path=path, line=line, kind=kind, name=name, test_only=False)
         for path, line, kind, name in with_tests
-        if path.startswith(f"{config.tests}/")
+        if path.startswith(tuple(f"{tests}/" for tests in config.tests))
     )
     return sorted(orphans, key=lambda o: (o.path, o.line))
 
