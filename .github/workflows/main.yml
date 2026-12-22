@@ -20,3 +20,5 @@ jobs:
           locked: true
       - name: Run tests
         run: pixi run --locked tests
+      - name: Run the hooks on this repository
+        run: pixi run --locked prek run --all-files

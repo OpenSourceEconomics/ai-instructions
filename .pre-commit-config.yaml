@@ -70,5 +70,26 @@ repos:
         language: pygrep
         entry: (?i:\b(?:round|wave)-[0-9]+\b)|(?i:\b(?:audit|review|finding|witness|defect|bug|fix|guard)\s+)(?:finding\s+)?[EF][0-9]{1,2}\b|\b[EF][0-9]{1,2}(?i:\s+(?:fix|guard|bug|defect|witness|signature|regression|finding|audit)\b)|(?:^|\s)\((?:the\s+)?(?!(?:F8|F16|F32|F64)\b)[EF][0-9]{1,2}(?:'|’)?(?:\s*[,/]\s*[EF][0-9]{1,2}(?:'|’)?)*(?:[,)\s])|(?i:\b(?:pre|post)-fix\b)
         types: [python]
+      # The hooks that projects run from their submodule, as in the template.
+      - id: dead-code
+        name: no internal or test code without a caller
+        entry: python hooks/dead_code.py
+        language: python
+        language_version: python3.15
+        additional_dependencies: [vulture==2.16]
+        pass_filenames: false
+        files: \.py$|^pyproject\.toml$
+      - id: precise-annotations
+        name: annotations name precise types
+        entry: python hooks/precise_annotations.py
+        language: python
+        language_version: python3.15
+        files: ^hooks/.*\.py$
+      - id: immutability
+        name: values are immutable and stay unchanged
+        entry: python hooks/immutability.py
+        language: python
+        language_version: python3.15
+        files: ^hooks/.*\.py$
 ci:
   autoupdate_schedule: monthly

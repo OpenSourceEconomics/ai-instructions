@@ -17,9 +17,15 @@ from jaxtyping import Float, Int
 
 def process(
     states: Float[Array, "n_periods n_states"],
-    indices: Int[Array, "n_samples"],
-) -> Float[Array, "n_samples"]: ...
+    indices: Int[Array, " n_samples"],
+) -> Float[Array, " n_samples"]: ...
 ```
+
+Start a shape of one part with a space, as here. ruff's UP037 takes `"n_samples"` for a
+quoted type and removes the quotes, and the annotation then fails when it is evaluated
+([ruff#12082](https://github.com/astral-sh/ruff/issues/12082)). In a `type` statement
+ruff leaves the quotes alone. The `precise-annotations` hook reports both the shapes at
+risk and those that have lost their quotes (`PAN004`).
 
 The shape-string syntax may require the project's configured ruff exception such as
 `F722`. Do not introduce a lint exception without checking the current configuration.

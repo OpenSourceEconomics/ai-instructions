@@ -141,6 +141,65 @@ def test_main_refuses_and_says_what(run: Run, more: dict[str, str], message: str
     assert (status, message in output) == (1, True)
 
 
+TWO_REPOSITORIES = {
+    "pyproject.toml": """[tool.dead-code]
+consumers = ["model/src", "post/src"]
+internal = ["model/src", "post/src"]
+tests = ["model/tests", "post/tests"]
+
+[[tool.dead-code.allow]]
+path = "*/task_*.py"
+name = "task_*"
+reason = "pytask collects these functions by name."
+""",
+    "model/src/model/core.py": "def solve():\n    return 1\n",
+    "post/src/post/figures/task_plot.py": (
+        "from model.core import solve\n\n\ndef task_plot():\n    solve()\n"
+    ),
+    "model/tests/test_core.py": "def test_solve():\n    pass\n",
+    "post/tests/test_plot.py": "def test_plot():\n    pass\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("more", "expected"),
+    [
+        pytest.param({}, (0, ""), id="used by the other repository"),
+        pytest.param(
+            {
+                "model/src/model/core.py": LEFTOVER,
+                "post/tests/test_plot.py": "\n\ndef helper():\n    pass\n",
+            },
+            (
+                1,
+                (
+                    "model/src/model/core.py:5: unused function 'leftover'\n"
+                    "post/tests/test_plot.py:5: unused function 'helper'\n"
+                ),
+            ),
+            id="unused in a package and in the second test directory",
+        ),
+    ],
+)
+def test_workspace_of_several_repositories(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    more: dict[str, str],
+    expected: tuple[int, str],
+):
+    for name, text in TWO_REPOSITORIES.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text + more.get(name, ""))
+    monkeypatch.chdir(tmp_path)
+    status = dead_code.main()
+    assert (status, capsys.readouterr().out.partition("\n\n")[0]) == (
+        expected[0],
+        expected[1].rstrip("\n"),
+    )
+
+
 @pytest.mark.parametrize(
     ("more", "message"),
     [
@@ -162,12 +221,99 @@ def test_main_stops_when_it_cannot_judge(run: Run, more: dict[str, str], message
             "neither `internal` nor `public`",
             id="nothing in scope",
         ),
+        pytest.param(
+            '[tool.dead-code]\nconsumers = ["scr"]\ninternal = ["scr"]\n',
+            "do not exist: scr",
+            id="misspelled path",
+        ),
+        pytest.param(
+            '[tool.dead-code]\nconsumers = ["src"]\ninternal = ["src"]\n'
+            'tests = "test"\n',
+            "do not exist: test",
+            id="misspelled test directory",
+        ),
+        pytest.param(
+            '[tool.dead-code]\nconsumers = ["src"]\ninternal = ["src", "tools"]\n',
+            "inside `consumers`; add there: tools",
+            id="checked path outside the consumers",
+        ),
     ],
 )
 def test_main_stops_on_unusable_configuration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str, message: str
 ):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "tools").mkdir()
     (tmp_path / "pyproject.toml").write_text(config)
     monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit, match=message):
         dead_code.main()
+
+
+@pytest.fixture
+def linked_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A project whose `src/linked` is a symlink to a package outside it."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "core.py").write_text(LEFTOVER)
+    project = tmp_path / "project"
+    (project / "src").mkdir(parents=True)
+    (project / "src/linked").symlink_to(outside)
+    monkeypatch.chdir(project)
+    return project
+
+
+def test_listed_symlink_out_of_the_repository_is_checked(
+    linked_project: Path, capsys: pytest.CaptureFixture[str]
+):
+    (linked_project / "pyproject.toml").write_text(
+        '[tool.dead-code]\nconsumers = ["src", "src/linked"]\ninternal = ["src"]\n'
+    )
+    assert dead_code.main() == 1
+    assert "src/linked/core.py:3: unused function 'leftover'" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("consumers", ['"src", "src/linked"', '"src/linked", "src"'])
+@pytest.mark.parametrize("internal", ["src/linked", "src/real", "src"])
+def test_order_of_consumers_changes_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    consumers: str,
+    internal: str,
+):
+    (tmp_path / "src/real").mkdir(parents=True)
+    (tmp_path / "src/real/core.py").write_text(LEFTOVER)
+    (tmp_path / "src/linked").symlink_to(tmp_path / "src/real")
+    (tmp_path / "pyproject.toml").write_text(
+        f'[tool.dead-code]\nconsumers = [{consumers}]\ninternal = ["{internal}"]\n'
+    )
+    monkeypatch.chdir(tmp_path)
+    status = dead_code.main()
+    assert (status, capsys.readouterr().out.partition("\n")[0]) == (
+        1,
+        "src/linked/core.py:3: unused function 'leftover'",
+    )
+
+
+@pytest.mark.parametrize("folder", [".", "package"])
+def test_main_stops_at_a_symlink_it_would_skip(linked_project: Path, folder: str):
+    outside = linked_project.parent / "outside"
+    (outside / folder).mkdir(exist_ok=True)
+    (outside / "core.py").rename(outside / folder / "core.py")
+    (linked_project / "pyproject.toml").write_text(
+        '[tool.dead-code]\nconsumers = ["src"]\ninternal = ["src"]\n'
+    )
+    with pytest.raises(SystemExit, match=r"does not follow symlinks.*src/linked"):
+        dead_code.main()
+
+
+def test_trailing_slash_on_the_test_directory_changes_nothing(run: Run):
+    status, out = run(
+        {
+            "pyproject.toml": 'tests = "tests/"\n',
+            "tests/test_api.py": "\n\ndef helper():\n    pass\n",
+        }
+    )
+    assert status == 1
+    assert "unused function 'helper'" in out

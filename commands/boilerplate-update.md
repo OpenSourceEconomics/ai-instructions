@@ -170,13 +170,16 @@ context. Do not reuse answers from previous runs. Each invocation is independent
      a wholesale allowlist. If most reports are functions that a decorator registers
      or a loader collects (rules, DAG nodes, CLI commands), name those decorators in
      `registering-decorators` instead of writing allow entries.
-   - **Annotation hooks**: For projects with Python code under `src/`, ensure the
-     `precise-annotations` and `immutable-annotations` hooks, their `ci.skip` entries,
+   - **Annotation and immutability hooks**: For projects with Python code under `src/`, ensure the
+     `precise-annotations` and `immutability` hooks, their `ci.skip` entries,
      their `run-ty` workflow steps, `lint.external = [ "IMM", "PAN" ]` in `[tool.ruff]`
-     and ty's `missing-type-argument` rule are present. `immutable-annotations` needs a
+     and ty's `missing-type-argument` rule are present. `immutability` needs a
      lower bound in `requires-python`. If a hook is new to the project, run it once and
-     report the count before proposing it; on a large first report, propose narrowing
-     `files` to the folders that are clean.
+     report the count per code before proposing it; on a large first report, propose
+     switching off codes under `ignore` or `per-file-ignores` in
+     `[tool.precise-annotations]` and `[tool.immutability]`, not leaving out the hook.
+     For a library, propose the files with its user-facing functions as `boundary`.
+     A leftover `immutable-annotations` hook is now called `immutability`.
    - **codespell**: ensure the hook and a `[tool.codespell]` section exist. Standard
      econ/numerics jargon is not flagged, so an over-long `ignore-words-list` is a smell;
      German-language projects legitimately need more entries.

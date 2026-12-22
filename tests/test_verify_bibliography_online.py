@@ -70,7 +70,7 @@ def _entry(**changes: str) -> str:
 def _check(tmp_path: Path, text: str, *options: str) -> int:
     path = tmp_path / "references.bib"
     path.write_text(text, encoding="utf-8")
-    return verify_bibliography.main([str(path), "--online", "--delay=0", *options])
+    return verify_bibliography.main((str(path), "--online", "--delay=0", *options))
 
 
 @pytest.mark.parametrize(

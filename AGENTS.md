@@ -20,21 +20,36 @@ Type hints are **mandatory** in every function signature.
   - `Any` inside another type (`dict[str, Any]`): `# noqa: PAN002 - <reason>`
   - bare `Any` in a signature: `# noqa: ANN401, PAN002 - <reason>`, since ruff reports
     it too
+- Write type aliases as `type X = ...`.
 - Do NOT use `from __future__ import annotations` in Python 3.14+ projects — PEP 649
   deferred evaluation makes it unnecessary and changes runtime annotation semantics. For
   projects supporting < 3.14, use it for forward references.
 
 ## Immutability
 
-Prefer immutable data structures throughout.
+No object changes after it is built: a function returns a new value, and its signature
+says what it takes and gives. Only local variables, and objects a function creates
+itself, may be mutable.
 
 - `@dataclass(frozen=True)` for all config/state objects, with PEP 257 inline field
   docstrings (an `attr: int` line followed by its own `"""..."""` line).
-- `tuple` / `frozendict` / `frozenset` over `list` / `dict` / `set`. `frozendict` is a
-  builtin from Python 3.15 on; in a project that supports older versions, use
-  `MappingProxyType`. Where an annotation must name a mutable container, end the line
-  with `# noqa: IMM001 - <reason>`.
-- Create modified copies via `dataclasses.replace()` or `with_*` methods — never mutate.
+- `tuple` / `frozendict` / `frozenset` in every signature, attribute and module
+  variable. Not `list` / `dict` / `set`, and not `Mapping` / `Sequence` either, since a
+  mutable value satisfies them. `frozendict` is a builtin from Python 3.15 on; in a
+  project that supports older versions, use `MappingProxyType`.
+- A function that takes input from users may accept `Mapping` or `Sequence`. List its
+  file under `boundary` in `[tool.immutability]`, and convert the input to an immutable
+  value before passing it on.
+- Store NumPy arrays read-only (`modules/beartype.md`, "Read-only arrays"). pandas has
+  no read-only objects, so storing one needs a reason.
+- Create modified copies via `dataclasses.replace()` or `with_*` methods. Never change a
+  parameter, `params.loc[...] = ...` included: copy it first.
+- The `immutability` hook checks these rules. Where one cannot hold, end the line with
+  `# noqa: IMM<number> - <reason>`.
+- A project may switch rules off, in `[tool.immutability]` for this section and in
+  `[tool.precise-annotations]` for the type hints above (`ignore`, `per-file-ignores`).
+  Where a rule is off, follow the surrounding code: no conversions or copies just to
+  satisfy it.
 - `NewType` to distinguish same-typed domain values (`Period`, `Age`); `Enum` for
   categorical values instead of string-literal or boolean flags.
 

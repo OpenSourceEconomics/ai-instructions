@@ -34,9 +34,12 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
+from collections.abc import Iterator
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
+from types import MappingProxyType
+from typing import Any
 
 CROSSREF = "https://api.crossref.org/works/"
 HTTP_NOT_FOUND = 404
@@ -59,27 +62,34 @@ PLAIN_LETTERS = str.maketrans({"ø": "o", "ł": "l", "æ": "ae", "œ": "oe"})
 """Letters that Unicode does not decompose into a plain letter and an accent."""
 
 IDENTIFYING_FIELDS = ("title", "year")
-ALIASES = {
-    "year": ("year", "date"),
-    "journal": ("journal", "journaltitle"),
-    "author": ("author", "editor"),
-}
+ALIASES = MappingProxyType(
+    {
+        "year": ("year", "date"),
+        "journal": ("journal", "journaltitle"),
+        "author": ("author", "editor"),
+    }
+)
 """biblatex spellings that satisfy the same requirement as the BibTeX original.
 
 `date` outnumbers `year` by roughly seven to one in a Zotero-exported library, so
 treating them as distinct fields would bury real findings under false ones.
 """
 
-VENUE_BY_TYPE = {
-    "article": "journal",
-    "incollection": "booktitle",
-    "inproceedings": "booktitle",
-    "techreport": "institution",
-    "phdthesis": "school",
-    "mastersthesis": "school",
-    "book": "publisher",
-}
+VENUE_BY_TYPE = MappingProxyType(
+    {
+        "article": "journal",
+        "incollection": "booktitle",
+        "inproceedings": "booktitle",
+        "techreport": "institution",
+        "phdthesis": "school",
+        "mastersthesis": "school",
+        "book": "publisher",
+    }
+)
 SKIPPED_TYPES = frozenset({"comment", "string", "preamble"})
+
+type Record = dict[str, Any]  # noqa: IMM001, PAN002 - what `json` reads and writes
+"""CrossRef's metadata for one DOI."""
 
 
 @dataclass(frozen=True)
@@ -90,7 +100,7 @@ class Entry:
     """Citation key, as written."""
     entry_type: str
     """Lowercased entry type, e.g. `article`."""
-    fields: dict[str, str]
+    fields: MappingProxyType[str, str]
     """Lowercased field name to raw value."""
     path: Path
     """File the entry was read from."""
@@ -98,32 +108,35 @@ class Entry:
     """1-indexed line where the entry starts."""
 
 
-@dataclass
-class Report:
-    """Accumulated findings across all files."""
+@dataclass(frozen=True)
+class Problem:
+    """One finding."""
 
-    errors: list[str] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
-
-    def error(self, entry: Entry, message: str) -> None:
-        """Record a finding that must fail the run."""
-        self.errors.append(f"{entry.path}:{entry.line}: [{entry.key}] {message}")
-
-    def warn(self, entry: Entry, message: str) -> None:
-        """Record a finding worth reporting that must not fail the run."""
-        self.warnings.append(f"{entry.path}:{entry.line}: [{entry.key}] {message}")
+    message: str
+    is_error: bool = True
+    """Whether it fails the run; the others are warnings."""
 
 
-def parse_bibtex(text: str, path: Path, report: Report) -> list[Entry]:
+def _error(entry: Entry, message: str) -> Problem:
+    """Return a finding that must fail the run."""
+    return Problem(f"{entry.path}:{entry.line}: [{entry.key}] {message}")
+
+
+def _warning(entry: Entry, message: str) -> Problem:
+    """Return a finding worth reporting that must not fail the run."""
+    text = f"{entry.path}:{entry.line}: [{entry.key}] {message}"
+    return Problem(text, is_error=False)
+
+
+def parse_bibtex(text: str, path: Path) -> Iterator[Entry | Problem]:
     """Parse `text` into entries, tracking brace depth so nested values survive.
 
-    An entry that is never closed, and content without any entry, is an error in
-    `report`: skipping it would pass a file that was not checked.
+    An entry that is never closed, and content without any entry, is an error:
+    skipping it would pass a file that was not checked.
     """
-    entries: list[Entry] = []
-    matches = list(re.finditer(r"@(\w+)\s*\{", text))
+    matches = tuple(re.finditer(r"@(\w+)\s*\{", text))
     if text.strip() and not matches:
-        report.errors.append(f"{path}: has content but no BibTeX entry")
+        yield Problem(f"{path}: has content but no BibTeX entry")
     for match in matches:
         entry_type = match.group(1).lower()
         if entry_type in SKIPPED_TYPES:
@@ -132,19 +145,16 @@ def parse_bibtex(text: str, path: Path, report: Report) -> list[Entry]:
         body = _read_balanced(text, match.end() - 1)
         if body is None:
             key = text[match.end() :].partition(",")[0].strip()
-            report.errors.append(f"{path}:{line}: [{key}] entry is never closed")
+            yield Problem(f"{path}:{line}: [{key}] entry is never closed")
             continue
         key, _, rest = body.partition(",")
-        entries.append(
-            Entry(
-                key=key.strip(),
-                entry_type=entry_type,
-                fields=_parse_fields(rest),
-                path=path,
-                line=line,
-            )
+        yield Entry(
+            key=key.strip(),
+            entry_type=entry_type,
+            fields=_parse_fields(rest),
+            path=path,
+            line=line,
         )
-    return entries
 
 
 def _read_balanced(text: str, start: int) -> str | None:
@@ -160,7 +170,7 @@ def _read_balanced(text: str, start: int) -> str | None:
     return None
 
 
-def _parse_fields(text: str) -> dict[str, str]:
+def _parse_fields(text: str) -> MappingProxyType[str, str]:
     """Split an entry body into a mapping of lowercased field names to values."""
     fields: dict[str, str] = {}
     index = 0
@@ -172,7 +182,7 @@ def _parse_fields(text: str) -> dict[str, str]:
         value, index = _read_value(text, match.end())
         if name not in fields:
             fields[name] = value
-    return fields
+    return MappingProxyType(fields)
 
 
 def _read_value(text: str, start: int) -> tuple[str, int]:
@@ -221,12 +231,14 @@ def first_surname(authors: str) -> str:
     return normalize(surname if isinstance(surname, str) else surname[0])
 
 
-def check_structure(entries: list[Entry], report: Report, *, require_doi: bool) -> None:
+def check_structure(
+    entries: tuple[Entry, ...], *, require_doi: bool
+) -> Iterator[Problem]:
     """Apply the offline checks that need no network access."""
     seen: dict[str, Entry] = {}
     for entry in entries:
         if entry.key in seen:
-            report.error(
+            yield _error(
                 entry,
                 f"duplicate citation key, first defined at {seen[entry.key].path}",
             )
@@ -235,23 +247,23 @@ def check_structure(entries: list[Entry], report: Report, *, require_doi: bool) 
 
         for name in IDENTIFYING_FIELDS:
             if not get_field(entry, name):
-                report.error(entry, f"missing required field `{name}`")
+                yield _error(entry, f"missing required field `{name}`")
         if not get_field(entry, "author"):
-            report.error(entry, "missing both `author` and `editor`")
+            yield _error(entry, "missing both `author` and `editor`")
 
         venue = VENUE_BY_TYPE.get(entry.entry_type)
         if venue and not get_field(entry, venue):
-            report.warn(entry, f"`@{entry.entry_type}` without `{venue}`")
+            yield _warning(entry, f"`@{entry.entry_type}` without `{venue}`")
 
         if not entry.fields.get("doi"):
             message = "no DOI, so the citation cannot be verified automatically"
             if require_doi and not entry.fields.get("url"):
-                report.error(entry, message)
+                yield _error(entry, message)
             else:
-                report.warn(entry, message)
+                yield _warning(entry, message)
 
 
-def fetch_crossref(doi: str, mailto: str | None, timeout: float) -> dict | None:
+def fetch_crossref(doi: str, mailto: str | None, timeout: float) -> Record | None:
     """Return CrossRef's record for `doi`, None if unknown, raising on network error."""
     url = CROSSREF + urllib.parse.quote(doi, safe="")
     agent = "verify_bibliography/1.0"
@@ -267,12 +279,12 @@ def fetch_crossref(doi: str, mailto: str | None, timeout: float) -> dict | None:
         raise
 
 
-def compare_metadata(entry: Entry, record: dict, report: Report) -> None:
+def compare_metadata(entry: Entry, record: Record) -> Iterator[Problem]:
     """Compare a CrossRef record against what the entry claims."""
     titles = record.get("title") or []
     claimed_title = get_field(entry, "title")
     if titles and claimed_title and not _titles_agree(claimed_title, titles[0]):
-        report.error(
+        yield _error(
             entry,
             f"DOI {entry.fields['doi']} is a different work: "
             f"entry says {claimed_title!r}, CrossRef says {titles[0]!r}",
@@ -287,7 +299,7 @@ def compare_metadata(entry: Entry, record: dict, report: Report) -> None:
             and claimed > actual_year
         )
         if abs(claimed - actual_year) > YEAR_SLACK and not revised_preprint:
-            report.error(
+            yield _error(
                 entry,
                 f"year {claimed_year.group()} contradicts CrossRef's {actual_year}",
             )
@@ -303,7 +315,7 @@ def compare_metadata(entry: Entry, record: dict, report: Report) -> None:
             # `Eva von Example` gives `example`: the particle is not part of the match.
             and not f" {actual_surname}".endswith(f" {claimed_surname}")
         ):
-            report.warn(
+            yield _warning(
                 entry,
                 f"first author {claimed_surname!r} does not match "
                 f"CrossRef's {actual_surname!r}",
@@ -326,7 +338,7 @@ def _titles_agree(claimed: str, actual: str) -> bool:
     return SequenceMatcher(None, left, right).ratio() >= TITLE_SIMILARITY_FLOOR
 
 
-def _crossref_year(record: dict) -> int | None:
+def _crossref_year(record: Record) -> int | None:
     """Extract a publication year, preferring the print date over the online one."""
     for key in ("published-print", "issued", "published-online", "created"):
         parts = (record.get(key) or {}).get("date-parts") or []
@@ -336,10 +348,10 @@ def _crossref_year(record: dict) -> int | None:
 
 
 def check_online(
-    entries: list[Entry], report: Report, options: argparse.Namespace
-) -> None:
+    entries: tuple[Entry, ...], options: argparse.Namespace
+) -> Iterator[Problem]:
     """Verify every entry that carries a DOI against CrossRef."""
-    cache = _load_cache(options.cache)
+    cache = dict(_load_cache(options.cache))
     checked = 0
     for entry in entries:
         doi = entry.fields.get("doi", "").strip()
@@ -352,38 +364,39 @@ def check_online(
             try:
                 record = fetch_crossref(doi, options.mailto, options.timeout)
             except (urllib.error.URLError, TimeoutError, OSError) as error:
-                report.warn(entry, f"could not reach CrossRef for {doi}: {error}")
+                yield _warning(entry, f"could not reach CrossRef for {doi}: {error}")
                 continue
             except json.JSONDecodeError:
-                report.warn(entry, f"CrossRef returned unreadable JSON for {doi}")
+                yield _warning(entry, f"CrossRef returned unreadable JSON for {doi}")
                 continue
             cache[doi] = record
             checked += 1
             time.sleep(options.delay)
         if record is None:
-            report.error(entry, f"DOI {doi} is not registered with CrossRef")
+            yield _error(entry, f"DOI {doi} is not registered with CrossRef")
         else:
-            compare_metadata(entry, record, report)
-    _save_cache(options.cache, cache)
+            yield from compare_metadata(entry, record)
+    _save_cache(options.cache, MappingProxyType(cache))
     print(f"Verified {checked} DOI(s) against CrossRef ({len(cache)} cached).")
 
 
-def _load_cache(path: Path | None) -> dict:
+def _load_cache(path: Path | None) -> MappingProxyType[str, Record | None]:
     """Read the DOI metadata cache, tolerating absence or corruption."""
     if path is None or not path.is_file():
-        return {}
+        return MappingProxyType({})
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return MappingProxyType(json.loads(path.read_text(encoding="utf-8")))
     except (json.JSONDecodeError, OSError):
-        return {}
+        return MappingProxyType({})
 
 
-def _save_cache(path: Path | None, cache: dict) -> None:
+def _save_cache(path: Path | None, cache: MappingProxyType[str, Record | None]) -> None:
     """Persist the DOI metadata cache; a failed write must not fail the check."""
     if path is None:
         return
     with contextlib.suppress(OSError):
-        path.write_text(json.dumps(cache, indent=1, sort_keys=True), encoding="utf-8")
+        text = json.dumps(dict(cache), indent=1, sort_keys=True)
+        path.write_text(text, encoding="utf-8")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -410,34 +423,40 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def _read(path: Path) -> Iterator[Entry | Problem]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        yield Problem(f"{path}: could not read: {error}")
+    else:
+        yield from parse_bibtex(text, path)
+
+
+def main(argv: tuple[str, ...] | None = None) -> int:
     """Check every requested bibliography; return 1 if anything failed."""
     options = build_parser().parse_args(argv)
-    report = Report()
+    parsed = tuple(part for path in options.files for part in _read(path))
+    entries = tuple(part for part in parsed if isinstance(part, Entry))
+    problems = (
+        *(part for part in parsed if isinstance(part, Problem)),
+        *check_structure(entries, require_doi=options.require_doi),
+        *(check_online(entries, options) if options.online else ()),
+    )
+    errors = tuple(problem for problem in problems if problem.is_error)
+    warnings = tuple(problem for problem in problems if not problem.is_error)
 
-    entries: list[Entry] = []
-    for path in options.files:
-        try:
-            entries.extend(parse_bibtex(path.read_text(encoding="utf-8"), path, report))
-        except (OSError, UnicodeDecodeError) as error:
-            report.errors.append(f"{path}: could not read: {error}")
-
-    check_structure(entries, report, require_doi=options.require_doi)
-    if options.online:
-        check_online(entries, report, options)
-
-    for warning in report.warnings:
-        print(f"warning: {warning}")
-    for error in report.errors:
-        print(f"error: {error}")
+    for warning in warnings:
+        print(f"warning: {warning.message}")
+    for error in errors:
+        print(f"error: {error.message}")
     print(
         f"\n{len(entries)} entries checked; "
-        f"{len(report.errors)} error(s), {len(report.warnings)} warning(s)."
+        f"{len(errors)} error(s), {len(warnings)} warning(s)."
     )
 
-    if report.errors:
+    if errors:
         return 1
-    return 1 if options.warnings_as_errors and report.warnings else 0
+    return 1 if options.warnings_as_errors and warnings else 0
 
 
 if __name__ == "__main__":

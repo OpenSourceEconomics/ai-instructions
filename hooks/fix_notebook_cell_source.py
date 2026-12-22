@@ -10,35 +10,36 @@ place and exits non-zero when it changed anything, the way a formatter hook does
 
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
+
+type JsonObject = dict[str, Any]  # noqa: IMM001, PAN002 - what `json` reads and writes
 
 
-def _to_lines(value: str | list[str]) -> list[str] | None:
-    """Return `value` split into keepends lines, or None if already a list."""
-    if isinstance(value, list):
-        return None
-    return value.splitlines(keepends=True)
+def _with_lines(part: JsonObject, key: str) -> JsonObject:
+    """Return `part` with a single string under `key` split into lines."""
+    if not isinstance(part.get(key), str):
+        return part
+    return {**part, key: part[key].splitlines(keepends=True)}
 
 
-def _normalize_notebook(notebook: dict) -> bool:
-    """Rewrite single-string sources/texts in `notebook`. Return whether it changed."""
-    changed = False
-    for cell in notebook.get("cells", []):
-        lines = _to_lines(cell.get("source", []))
-        if lines is not None:
-            cell["source"] = lines
-            changed = True
-        for output in cell.get("outputs", []):
-            if "text" not in output:
-                continue
-            lines = _to_lines(output["text"])
-            if lines is not None:
-                output["text"] = lines
-                changed = True
-    return changed
+def _with_each(
+    part: JsonObject, key: str, change: Callable[[JsonObject], JsonObject]
+) -> JsonObject:
+    """Return `part` with `change` applied to every element of the list under `key`."""
+    return {**part, key: [change(item) for item in part[key]]} if key in part else part
 
 
-def main(paths: list[str]) -> int:
+def _normalized_output(output: JsonObject) -> JsonObject:
+    return _with_lines(output, "text")
+
+
+def _normalized_cell(cell: JsonObject) -> JsonObject:
+    return _with_each(_with_lines(cell, "source"), "outputs", _normalized_output)
+
+
+def main(paths: tuple[str, ...]) -> int:
     """Normalize every notebook in `paths`; return 1 if any file was rewritten."""
     failed = False
     for name in paths:
@@ -49,9 +50,10 @@ def main(paths: list[str]) -> int:
             print(f"{path}: could not parse as JSON: {error}")
             failed = True
             continue
-        if _normalize_notebook(notebook):
+        normalized = _with_each(notebook, "cells", _normalized_cell)
+        if normalized != notebook:
             path.write_text(
-                json.dumps(notebook, indent=1, ensure_ascii=False) + "\n",
+                json.dumps(normalized, indent=1, ensure_ascii=False) + "\n",
                 encoding="utf-8",
             )
             print(f"{path}: rewrote single-string cell source/text as line arrays")
@@ -60,4 +62,4 @@ def main(paths: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main(tuple(sys.argv[1:])))

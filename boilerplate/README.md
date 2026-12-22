@@ -190,7 +190,7 @@ keywords = [ ]
 license = { file = "LICENSE" }
 authors = [ { name = "Author Name", email = "email@example.com" } ]
 maintainers = [ { name = "Maintainer Name", email = "email@example.com" } ]
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 classifiers = [
   "Intended Audience :: Science/Research",
   "License :: OSI Approved :: MIT License",
@@ -271,7 +271,8 @@ rules.unknown-rule-in-ignore-comment = "error"
 [tool.pytest]
 ini_options.addopts = [ "--pdbcls=pdbp:Pdb" ]
 ini_options.filterwarnings = [ ]
-ini_options.norecursedirs = [ "docs" ]
+# Setting this drops the default, which skips hidden folders such as `.ai-instructions`.
+ini_options.norecursedirs = [ ".*", "docs" ]
 
 [tool.pytask]
 ini_options.paths = [ "./src/project_name" ]
@@ -283,6 +284,18 @@ ini_options.pdbcls = "pdbp:Pdb"
 [tool.dead-code]
 consumers = [ "src", "docs" ]
 public = [ "src/project_name/" ]
+
+# Read by the two hooks on annotations and immutability. `ignore` and
+# `per-file-ignores` work as for ruff. `boundary` lists the files that take input
+# from users: public parameters there may be a `Mapping` or `Sequence`. Without it,
+# the whole project is strict.
+[tool.precise-annotations]
+ignore = []
+
+[tool.immutability]
+boundary = [ "src/project_name/api.py" ]
+ignore = []
+# per-file-ignores."src/project_name/old/*" = [ "IMM001" ]
 
 # codespell passes most econ/numerics jargon (crra, egm, endog, exog, gmm,
 # hessian, jacobian, heteroskedasticity) but not all of it, so the list below
@@ -536,8 +549,10 @@ repos:
           - vulture==2.16
         pass_filenames: false
         files: \.py$|^pyproject\.toml$
-      # `object` and `Any` anywhere in an annotation. In a project with many old
-      # findings, narrow `files` to the clean folders and widen it over time.
+      # `object` and `Any` in annotations, old-style type aliases and jaxtyping
+      # shapes that ruff breaks (`PAN` codes). In a project with many old findings,
+      # switch codes off in `[tool.precise-annotations]` and work the list down.
+      # This hook and the next refuse to run if `requires-python` allows Python < 3.12.
       - id: precise-annotations
         name: annotations name precise types
         entry: python .ai-instructions/hooks/precise_annotations.py
@@ -545,12 +560,13 @@ repos:
         # Parses the project's code, so it must be as new as the project's Python.
         language_version: python3.15
         files: ^src/.*\.py$
-      # `dict`, `list`, `set` in signatures, attributes and aliases. For mappings it
-      # asks for `frozendict` if `requires-python` starts at 3.15 or later, and for
-      # `MappingProxyType` otherwise. Narrow `files` as above.
-      - id: immutable-annotations
-        name: signatures and attributes carry immutable containers
-        entry: python .ai-instructions/hooks/immutable_annotations.py
+      # Mutable values that others rely on, and changes to existing objects (`IMM`
+      # codes). For mappings it asks for `frozendict` if `requires-python` starts at
+      # 3.15 or later, and for `MappingProxyType` otherwise. Settings as above, in
+      # `[tool.immutability]`.
+      - id: immutability
+        name: values are immutable and stay unchanged
+        entry: python .ai-instructions/hooks/immutability.py
         language: python
         language_version: python3.15
         files: ^src/.*\.py$
@@ -596,7 +612,7 @@ ci:
     - notebook-cell-source-format
     - dead-code
     - precise-annotations
-    - immutable-annotations
+    - immutability
 ```
 
 The `pre-push` stage needs installing once per clone — `prek install -t pre-push`
@@ -613,6 +629,10 @@ them. It reports every function, method, property or class under
 `[tool.dead-code] internal`, and every `_`-private one under `public`, that nothing
 outside the tests uses: code whose only callers are tests counts as dead, and either
 moves into the test suite or goes. Unused test helpers are reported too.
+
+The hook stops if a listed path does not exist, if a path under `internal` or `public`
+is not inside `consumers`, or if a listed directory contains a symlinked package that is
+not listed itself; in each case it would skip that code without saying so.
 
 A function that a decorator hands to a registry, a loader or a DAG is never called by
 name. List such decorators under `registering-decorators` (globs, written as vulture
@@ -637,6 +657,28 @@ excuses:
 path = "tests/*"
 name = "pytest_*"
 reason = "pytest hook implementations, called by the plugin manager by name."
+```
+
+pytask collects tasks by name, too. One entry covers a whole project, since `*` also
+matches `/`; whatever the tasks call counts as used:
+
+```toml
+[[tool.dead-code.allow]]
+path = "*/task_*.py"
+name = "task_*"
+reason = "pytask collects these functions by name."
+```
+
+A repository whose functions are called from other repositories cannot be checked on its
+own. If a workspace holds all of them as submodules, configure the hook there and list
+the directories of each one. Add `always_run: true` to the hook, since a commit in the
+workspace never contains a submodule's Python files:
+
+```toml
+[tool.dead-code]
+consumers = [ "project-model/src", "project-post/src" ]
+internal = [ "project-model/src", "project-post/src" ]
+tests = [ "project-model/tests", "project-post/tests" ]
 ```
 
 On a codebase that never ran it, expect a long first report; work it down before adding
@@ -770,8 +812,8 @@ jobs:
       - name: Refuse imprecise annotations
         run: pixi run --locked -e py314 prek run precise-annotations --all-files
         shell: bash -el {0}
-      - name: Refuse mutable containers in annotations
-        run: pixi run --locked -e py314 prek run immutable-annotations --all-files
+      - name: Refuse mutable values and changes to existing objects
+        run: pixi run --locked -e py314 prek run immutability --all-files
         shell: bash -el {0}
 ```
 
