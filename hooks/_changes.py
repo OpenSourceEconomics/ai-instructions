@@ -1,11 +1,11 @@
 """Find where the functions of a module change objects.
 
 The analysis stays inside one function and goes by names: whatever the function binds to
-a name itself counts as its own, also if that is a second name for a parameter or an
-element of one. A parameter stays foreign, though, if it is bound to what may be a
-foreign object still, as in `a = a.copy() if condition else a`. The local variables of
-an enclosing function are not its own: a nested function that fills one keeps hidden
-state, just as with `nonlocal`.
+a name itself counts as its own, also if that is an element of a parameter. A name for
+what may be a foreign object is foreign, though, be it a second name as in `b = a` or
+the same one as in `a = a.copy() if condition else a`. The local variables of an
+enclosing function are not its own: a nested function that fills one keeps hidden state,
+just as with `nonlocal`.
 """
 
 import ast
@@ -224,7 +224,8 @@ def _block(
     """Yield the changes in `statements` to objects behind names not in `own`.
 
     The names are followed in the order of execution: a parameter becomes the function's
-    own once it is bound to something else, on the paths on which that happens.
+    own once it is bound to something else, on the paths on which that happens, and a
+    local variable is foreign while it is a second name for a foreign object.
     """
     for statement in statements:
         after = yield from _statement(statement, own, function)
@@ -260,10 +261,12 @@ def _simple(node: ast.stmt, own: frozenset[str], function: Function) -> _Changes
         yield from _expression(node, own, function)
     if isinstance(node, ast.Return | ast.Raise | ast.Break | ast.Continue):
         return None
-    return own | (_stored(node) - _still_foreign(node, own))
+    if function.is_constructor and function.instance is not None:
+        return (own | _stored(node)) - _foreign(node, own | {function.instance})
+    return (own | _stored(node)) - _foreign(node, own)
 
 
-def _still_foreign(node: ast.stmt, own: frozenset[str]) -> frozenset[str]:
+def _foreign(node: ast.stmt, own: frozenset[str]) -> frozenset[str]:
     """Return the names that `node` binds to what may be an object not in `own`."""
     if not isinstance(node, ast.Assign | ast.AnnAssign) or node.value is None:
         return frozenset()
@@ -315,9 +318,10 @@ def _loop(
         yield from _expression(node.iter, own, function)
         yield from _expression(node.target, own, function)
         in_body = own | _stored(node.target)
-    yield from _block(node.body, in_body, function)
-    yield from _block(node.orelse, own, function)
-    return own
+    end = yield from _block(node.body, in_body, function)
+    after = own if end is None else own & end
+    yield from _block(node.orelse, after, function)
+    return after
 
 
 def _try(
@@ -325,15 +329,18 @@ def _try(
 ) -> _Changes:
     """Follow a `try`; its handlers may start before anything in it happened."""
     end = yield from _block(node.body, own, function)
+    before = own if end is None else own & end
     if end is not None:
         end = yield from _block(node.orelse, end, function)
     ends = [end]
     for handler in node.handlers:
-        caught = own | ({handler.name} if handler.name else set())
+        caught = before | ({handler.name} if handler.name else set())
         ends.append((yield from _block(handler.body, caught, function)))
-    final = yield from _block(node.finalbody, own, function)
+    final = yield from _block(node.finalbody, before, function)
     end = _on_every_path(*ends)
-    return None if final is None or end is None else end | final
+    if final is None or end is None:
+        return None
+    return (end - (before - final)) | (final - before)
 
 
 def _match(node: ast.Match, own: frozenset[str], function: Function) -> _Changes:
@@ -394,7 +401,8 @@ def _is_freezing(node: ast.stmt) -> bool:
 def _stored(*nodes: ast.AST) -> frozenset[str]:
     """Return the names that `nodes` bind in their own function.
 
-    A comprehension has a scope of its own, and `x += 1` changes a mutable `x` in place.
+    A comprehension has a scope of its own, `x += 1` changes a mutable `x` in place, and
+    the bare annotation `x: int` binds nothing.
     """
     names: set[str] = set()
     pending = list(nodes)
@@ -404,7 +412,7 @@ def _stored(*nodes: ast.AST) -> frozenset[str]:
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
                 names.add(node.name)
                 continue
-            case ast.comprehension():
+            case ast.comprehension() | ast.AnnAssign(value=None):
                 continue
             case ast.AugAssign():
                 pending.append(node.value)

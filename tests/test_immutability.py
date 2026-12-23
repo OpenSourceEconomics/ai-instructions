@@ -731,6 +731,65 @@ def test_constructor_may_change_its_object(report: Report, name: str):
         pytest.param(
             "def f(a):\n    if g(a.b(setattr(a, 'c', 1))): ...", id="condition"
         ),
+        pytest.param(
+            "def f(a):\n    a: A\n    a.b = 1",
+            id="bare annotation of a parameter",
+        ),
+        pytest.param(
+            "def f():\n    global CACHE\n    CACHE: dict\n    CACHE['b'] = 1",
+            id="bare annotation of a global variable",
+        ),
+        pytest.param(
+            "def f(a):\n    c = a\n    c.b = 1",
+            id="second name",
+        ),
+        pytest.param(
+            "def f(*, a):\n    c: A = a\n    c['b'] = 1",
+            id="second name with an annotation",
+        ),
+        pytest.param(
+            "def f(a):\n    c = d = a\n    d.b = 1",
+            id="two second names",
+        ),
+        pytest.param(
+            "def f(a):\n    c = a\n    d = c\n    d.b = 1",
+            id="second name of a second name",
+        ),
+        pytest.param(
+            "def f(a):\n    c = a or g()\n    c.b = 1",
+            id="second name with a fallback",
+        ),
+        pytest.param(
+            "def f():\n    c = CACHE\n    c['b'] = 1",
+            id="second name of a module variable",
+        ),
+        pytest.param(
+            "def f(a):\n    c = copy(a)\n    c = a\n    c.b = 1",
+            id="second name after a copy",
+        ),
+        pytest.param(
+            "def f(a):\n    if g():\n        c = a\n    else:\n"
+            "        c = copy(a)\n    c.b = 1",
+            id="second name on one path",
+        ),
+        pytest.param(
+            "def f(a):\n    c = {}\n    for d in g():\n        c = a\n    c['b'] = 1",
+            id="second name in a loop",
+        ),
+        pytest.param(
+            "def f(a):\n    c = {}\n    try:\n        c = a\n    finally:\n"
+            "        g()\n    c['b'] = 1",
+            id="second name in a try",
+        ),
+        pytest.param(
+            "def f(a):\n    c = {}\n    try:\n        g()\n    finally:\n"
+            "        c = a\n    c['b'] = 1",
+            id="second name in a finally",
+        ),
+        pytest.param(
+            "class A:\n    def __init__(self, a):\n        c = a\n        c.b = 1",
+            id="second name in a constructor",
+        ),
     ],
 )
 def test_function_must_not_change_foreign_object(report: Report, source: str):
@@ -800,10 +859,48 @@ def test_function_must_not_change_foreign_object(report: Report, source: str):
         pytest.param("a.b", id="reading only"),
         pytest.param("setattr(*a)", id="setattr with unknown arguments"),
         pytest.param("a.b(1)", id="another method"),
+        pytest.param(
+            "b = a\n    b = copy(a)\n    b.c = 1",
+            id="copy after a second name",
+        ),
+        pytest.param(
+            "b = a.copy()\n    c = b\n    c['d'] = 1",
+            id="second name of an own object",
+        ),
+        pytest.param(
+            "b = a\n    b += 1",
+            id="number under a second name",
+        ),
+        pytest.param(
+            "b: B\n    b = copy(a)\n    b.c = 1",
+            id="bare annotation before a copy",
+        ),
+        pytest.param(
+            "b = copy(a)\n    b: B\n    b.c = 1",
+            id="bare annotation after a copy",
+        ),
+        pytest.param(
+            "if g():\n        b = a\n        return b\n    else:\n        b = h()\n"
+            "    b.c = 1",
+            id="second name on a path that ends",
+        ),
+        pytest.param(
+            "for c in g():\n        b = a\n        b = copy(b)\n        b.d = 1",
+            id="copy in each round of a loop",
+        ),
+        pytest.param(
+            "try:\n        b = a\n    finally:\n        b = g()\n    b.c = 1",
+            id="copy in a finally after a second name",
+        ),
     ],
 )
 def test_function_may_change_what_it_created(report: Report, body: str):
     assert report(immutability, f"def f(a):\n    {body}") == []
+
+
+def test_constructor_may_use_a_second_name_for_its_object(report: Report):
+    source = "class A:\n    def __init__(self):\n        a = self\n        a.b = 1"
+    assert report(immutability, source) == []
 
 
 def test_keyword_arguments_belong_to_the_function(report: Report):

@@ -64,9 +64,9 @@ that type is stored, also if another file of the project defines the alias. Chan
 alias can thus lead to findings in files that did not change.
 
 The hook misses an alias from outside the project or from `import *`, a `NewType` of an
-array, a container renamed by `Table = dict`, a change through a second name for the
-same object or by a method such as `x.sort()`, an array stored without an annotation,
-and changes at module level.
+array, a container renamed by `Table = dict`, a change through a name for a part of a
+foreign object (`x = a.b`) or by a method such as `x.sort()`, an array stored without an
+annotation, and changes at module level.
 
 Exempt a line with `# noqa: IMM001 - <reason>`. Switch codes off with `ignore` and
 `per-file-ignores` in `[tool.immutability]`, as for ruff.
